@@ -14,6 +14,26 @@ def photo_like(mode: str = "RGB", size: tuple[int, int] = (320, 240), seed: int 
     return Image.fromarray(rgb).convert(mode)
 
 
+def natural_like(size: tuple[int, int] = (1024, 768), seed: int = 0) -> Image.Image:
+    """Texture at several scales (strongest at coarse scales, as in real scenes) plus sensor noise.
+
+    Closer to real photo statistics than ``photo_like``: detectors that assume natural images (such
+    as sample pairs analysis) read close to zero on it when nothing is hidden.
+    """
+    rng = np.random.default_rng(seed)
+    width, height = size
+    image = np.zeros((height, width, 3))
+    for scale, weight in [(512, 60), (128, 35), (32, 20), (8, 10), (2, 5)]:
+        small = rng.normal(0, 1, (max(2, height // scale), max(2, width // scale), 3)).astype(np.float32)
+        layer = np.stack(
+            [np.array(Image.fromarray(small[..., c], mode="F").resize((width, height), Image.BICUBIC)) for c in range(3)],
+            axis=-1,
+        )
+        image += weight * layer / layer.std()
+    image = 128 + image * (55 / image.std()) + rng.normal(0, 2.0, image.shape)
+    return Image.fromarray(np.clip(image, 0, 255).astype(np.uint8))
+
+
 def quiet_left_busy_right(size: tuple[int, int] = (320, 240), seed: int = 0) -> Image.Image:
     """Mid-gray with faint noise on the left half and strong texture on the right half."""
     rng = np.random.default_rng(seed)

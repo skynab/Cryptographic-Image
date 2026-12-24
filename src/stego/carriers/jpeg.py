@@ -34,8 +34,9 @@ import numpy as np
 from PIL import Image
 
 from stego.errors import UnsupportedImageError
+from stego.fileio import scratch_file, write_atomically
 
-_SOI, _SOS, _DHT = 0xD8, 0xDA, 0xC4
+_SOI, _SOS, _DHT, _DRI = 0xD8, 0xDA, 0xC4, 0xDD
 _STANDALONE = {0x01, *range(0xD0, 0xD8)}  # markers without a length field
 _METADATA = {*range(0xE0, 0xF0), 0xFE}  # APP0-APP15 and COM
 
@@ -44,12 +45,19 @@ _PROGRESSIVE_NOTE = (
     "the same, but the file's internal layout will differ from the original's, which a careful "
     "examiner could notice. Photos straight from a camera or phone are almost always baseline."
 )
+_RESTART_NOTE = (
+    "This JPEG uses restart markers (some cameras add them). The result won't have them: the "
+    "picture is the same, but a careful examiner comparing it with other photos from the same "
+    "camera could notice."
+)
 
 
 class JpegCarrier:
     kind = "JPEG"
     extensions = (".jpg", ".jpeg")
-    safe_rate = 0.02  # at most 1 hidden bit per 50 non-zero AC values (revisit in step 7)
+    # At most 1 hidden bit per 50 non-zero AC values. Kept deliberately low: at this level classic
+    # detectors barely move (see tools/evaluate.py), but modern machine-learning ones are stronger.
+    safe_rate = 0.02
 
     def __init__(self, path: str | PathLike, image: Image.Image):
         if image.mode == "CMYK":
@@ -59,7 +67,13 @@ class JpegCarrier:
             self.warnings.append(_PROGRESSIVE_NOTE)
 
         self._original = Path(path).read_bytes()
-        _header(self._original)  # fail early on a damaged file
+        segments, scan_start = _header(self._original)  # also fails early on a damaged file
+        # Inside the compressed data a 0xFF byte is always followed by 0x00 or a restart marker,
+        # so 0xFF 0xD9 can only be the end-of-image marker. Without it, the file was cut off.
+        if b"\xff\xd9" not in self._original[scan_start:]:
+            raise UnsupportedImageError("This JPEG is cut off or damaged.")
+        if any(marker == _DRI for marker, _ in segments):
+            self.warnings.append(_RESTART_NOTE)
         self._jpeg = jpeglib.read_dct(str(path))
         self._channels = [c for c in (self._jpeg.Y, self._jpeg.Cb, self._jpeg.Cr) if c is not None]
         # All channels' coefficients in one array, 64 per block, DC first in each block.
@@ -97,15 +111,15 @@ class JpegCarrier:
             channel[...] = self._coefficients[offset : offset + channel.size].reshape(channel.shape)
             offset += channel.size
 
-        path = Path(path)
-        self._jpeg.write_dct(str(path))
-        written = path.read_bytes()
-        if _huffman_tables(written) != _huffman_tables(self._original):
-            # The original wasn't written with the standard tables, so it most likely used tables
-            # optimized for the image. Do the same, or the file would come out noticeably bigger.
-            self._jpeg.write_dct(str(path), flags=["+OPTIMIZE_CODING"])
-            written = path.read_bytes()
-        path.write_bytes(_with_metadata_from(self._original, written))
+        with scratch_file(path) as scratch:
+            self._jpeg.write_dct(str(scratch))
+            written = scratch.read_bytes()
+            if _huffman_tables(written) != _huffman_tables(self._original):
+                # The original wasn't written with the standard tables, so it most likely used
+                # tables optimized for the image. Do the same, or the file would come out bigger.
+                self._jpeg.write_dct(str(scratch), flags=["+OPTIMIZE_CODING"])
+                written = scratch.read_bytes()
+        write_atomically(path, _with_metadata_from(self._original, written))
 
 
 def _busy_threshold(busyness: np.ndarray) -> int:

@@ -1,0 +1,56 @@
+"""The evaluation tool's detectors must actually detect crude hiding, or its reports mean nothing."""
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from images import natural_like
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import evaluate  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def pixels():
+    return np.array(natural_like(size=(512, 384), seed=3))
+
+
+def overwrite_lowest_bits(pixels, share, rng):
+    flat = pixels.copy().reshape(-1)
+    where = rng.choice(flat.size, int(share * flat.size), replace=False)
+    flat[where] = (flat[where] & 0xFE) | rng.integers(0, 2, where.size).astype(np.uint8)
+    return flat.reshape(pixels.shape)
+
+
+def test_spa_estimates_the_overwritten_share(pixels):
+    rng = np.random.default_rng(0)
+    assert abs(evaluate.spa(pixels)) < 0.03
+    assert abs(evaluate.spa(overwrite_lowest_bits(pixels, 0.2, rng)) - 0.2) < 0.04
+
+
+def test_calibration_rises_when_jpeg_values_change(tmp_path):
+    rng = np.random.default_rng(0)
+    cover = tmp_path / "cover.jpg"
+    natural_like(size=(512, 384), seed=3).save(cover, quality=85)
+    changed = tmp_path / "changed.jpg"
+    count = evaluate.open_carrier(cover).usable_count
+    evaluate.jpeg_crude(cover, changed, int(0.2 * count), rng)  # about 10% of values change
+    before = evaluate.calibration(cover, tmp_path / "scratch.jpg")
+    after = evaluate.calibration(changed, tmp_path / "scratch.jpg")
+    assert after - before > 0.03
+
+
+def test_quality_scores_of_identical_images(pixels):
+    assert evaluate.psnr(pixels, pixels) == float("inf")
+    assert evaluate.ssim(pixels, pixels) == pytest.approx(1.0)
+    assert evaluate.ssim(pixels, overwrite_lowest_bits(pixels, 0.5, np.random.default_rng(0))) < 1.0
+
+
+def test_report_runs(tmp_path, capsys):
+    cover = tmp_path / "cover.png"
+    natural_like(size=(320, 240), seed=4).save(cover)
+    evaluate.evaluate(cover, tmp_path, np.random.default_rng(0))
+    report = capsys.readouterr().out
+    assert "this tool" in report and "control: LSB overwrite" in report

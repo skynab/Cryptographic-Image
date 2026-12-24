@@ -10,28 +10,39 @@ To store a bit, a value whose lowest bit is already right stays as it is; otherw
 down by one, chosen at random (always up from 0, down from 255). Moving by one in a random
 direction, rather than overwriting the lowest bit, matters: overwriting makes the counts of each
 value pair (2k, 2k+1) even out, a fingerprint that simple statistical tests pick up.
+
+The result is the original file with only its image data replaced: every other chunk (color
+profile, gamma, text, timestamps, ...) is copied byte for byte, in the original order.
 """
 
 from __future__ import annotations
 
+import io
+import zlib
 from os import PathLike
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from PIL.PngImagePlugin import PngInfo
 
 from stego.errors import UnsupportedImageError
+from stego.fileio import write_atomically
 
 _COLOR_CHANNELS = {"L": 1, "LA": 1, "RGB": 3, "RGBA": 3}
-_KEPT_INFO = ("icc_profile", "exif", "dpi")
+_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+_INTERLACED_NOTE = (
+    "This PNG is interlaced. The result won't be: the picture is the same, but the file's internal "
+    "layout will differ from the original's, which a careful examiner could notice."
+)
 
 
 class PngCarrier:
     kind = "PNG"
     extensions = (".png",)
-    safe_rate = 0.02  # at most 1 hidden bit per 50 visible color values (revisit in step 7)
+    safe_rate = 0.02  # at most 1 hidden bit per 50 visible color values (see JpegCarrier)
 
-    def __init__(self, image: Image.Image):
+    def __init__(self, path: str | PathLike, image: Image.Image):
         if image.mode not in _COLOR_CHANNELS:
             raise UnsupportedImageError(_unsupported_mode_message(image.mode))
         if "transparency" in image.info:
@@ -41,8 +52,14 @@ class PngCarrier:
                 "PNGs that mark one color as transparent aren't supported. "
                 "Re-save it with an alpha channel, or without transparency."
             )
+        if getattr(image, "is_animated", False):
+            raise UnsupportedImageError("Animated PNGs aren't supported.")
         self.mode = image.mode
+        self._original = Path(path).read_bytes()
+        chunks = _chunks(self._original)
         self.warnings: list[str] = []
+        if chunks[0][1][8 + 12] == 1:  # IHDR's interlace byte
+            self.warnings.append(_INTERLACED_NOTE)
         self._array = np.array(image)  # (height, width) or (height, width, channels), uint8
         self._pixels = self._array.reshape(image.width * image.height, -1)  # view, one row per pixel
         self._colors = _COLOR_CHANNELS[image.mode]
@@ -51,7 +68,6 @@ class PngCarrier:
         visible = grid[..., -1] > 0 if has_alpha else np.ones(grid.shape[:2], dtype=bool)
         self._usable_count = int(visible.sum()) * self._colors
         self._used = _busy_pixels(grid[..., : self._colors], visible)  # flat pixel indices
-        self._save_options = _metadata_to_keep(image)
 
     @property
     def usable_count(self) -> int:
@@ -79,7 +95,9 @@ class PngCarrier:
     def save(self, path: str | PathLike) -> None:
         image = Image.fromarray(self._array)
         assert image.mode == self.mode, (image.mode, self.mode)
-        image.save(path, format="PNG", **self._save_options)
+        encoded = io.BytesIO()
+        image.save(encoded, format="PNG")
+        write_atomically(path, _with_original_chunks(self._original, encoded.getvalue()))
 
     def _locate(self, spots: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         pixel, channel = np.divmod(spots, self._colors)
@@ -110,15 +128,51 @@ def _busy_pixels(color: np.ndarray, visible: np.ndarray) -> np.ndarray:
     return np.flatnonzero(candidates & (busyness >= threshold))
 
 
-def _metadata_to_keep(image: Image.Image) -> dict:
-    options = {key: image.info[key] for key in _KEPT_INFO if key in image.info}
-    text = getattr(image, "text", None)  # PNG text chunks, e.g. "Software" or "Description"
-    if text:
-        info = PngInfo()
-        for key, value in text.items():
-            info.add_text(key, value)
-        options["pnginfo"] = info
-    return options
+def _chunks(data: bytes) -> list[tuple[bytes, bytes]]:
+    """Every chunk up to IEND, as (type, whole chunk including its length and checksum)."""
+    if data[:8] != _SIGNATURE:
+        raise UnsupportedImageError("This file doesn't start like a PNG.")
+    chunks, i = [], 8
+    while True:
+        if i + 12 > len(data):
+            raise UnsupportedImageError("This PNG is cut off or damaged.")
+        length = int.from_bytes(data[i : i + 4], "big")
+        kind = data[i + 4 : i + 8]
+        chunks.append((kind, data[i : i + 12 + length]))
+        i += 12 + length
+        if kind == b"IEND":
+            return chunks
+
+
+def _chunk(kind: bytes, body: bytes) -> bytes:
+    return len(body).to_bytes(4, "big") + kind + body + zlib.crc32(kind + body).to_bytes(4, "big")
+
+
+def _with_original_chunks(original: bytes, encoded: bytes) -> bytes:
+    """The original file's chunks in their original order, with only the image data replaced.
+
+    Pillow drops chunks it doesn't write itself (gamma, color space, timestamps, ...). Copying the
+    original's instead keeps them all, byte for byte. The new image data is cut into pieces the size
+    of the original's, since different programs use different sizes.
+    """
+    new = _chunks(encoded)
+    header = next(chunk for kind, chunk in new if kind == b"IHDR")
+    stream = b"".join(chunk[8:-4] for kind, chunk in new if kind == b"IDAT")
+    old = _chunks(original)
+    piece = max(len(chunk) - 12 for kind, chunk in old if kind == b"IDAT")
+    data = b"".join(_chunk(b"IDAT", stream[i : i + piece]) for i in range(0, len(stream), piece))
+
+    parts, data_written = [_SIGNATURE], False
+    for kind, chunk in old:
+        if kind == b"IHDR":
+            parts.append(header)  # the same as the original's, unless that was interlaced
+        elif kind == b"IDAT":
+            if not data_written:
+                parts.append(data)
+                data_written = True
+        else:
+            parts.append(chunk)
+    return b"".join(parts)
 
 
 def _unsupported_mode_message(mode: str) -> str:

@@ -11,10 +11,14 @@ JPEG noise. The result keeps the original's format (JPEG in, JPEG out).
 
 ```powershell
 stego capacity photo.jpg                          # how much can be hidden safely
-stego embed photo.jpg -o out.jpg -m "message"     # or -f message.txt; asks for a passphrase twice
+stego embed photo.jpg -o out.jpg                  # asks for the message, then a passphrase twice
 stego extract out.jpg                             # asks for the passphrase, prints the message
 stego extract out.jpg -o message.txt              # or save it to a file
 ```
+
+Typing the message at the prompt keeps it out of your shell's history. You can also
+use `-f message.txt` to read it from a file, or `-m "message"` for quick tests, but
+PowerShell saves every command you type, including the message.
 
 Share the result exactly as it is (email attachment, cloud link). Apps that re-save
 images, such as most social media and messaging apps, erase the message. Delete the
@@ -29,3 +33,10 @@ python -m venv .venv
 ```
 
 The `stego` command is then available as `.venv\Scripts\stego`.
+
+To measure how much hiding changes an image, and how classic detectors react compared
+with cruder methods:
+
+```powershell
+.venv\Scripts\python tools\evaluate.py photo.jpg
+```

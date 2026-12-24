@@ -50,9 +50,11 @@ def open_carrier(path: str | PathLike) -> Carrier:
         image = Image.open(path)
     except UnidentifiedImageError:
         raise UnsupportedImageError(f"{path} isn't an image this tool can read.") from None
+    except Image.DecompressionBombError:
+        raise UnsupportedImageError(f"{path} is too large to open safely.") from None
     with image:
         if image.format == "PNG":
-            return PngCarrier(image)
+            return PngCarrier(path, image)
         if image.format == "JPEG":
             return JpegCarrier(path, image)
         raise UnsupportedImageError(f"{image.format} images aren't supported. Use a JPEG or PNG.")

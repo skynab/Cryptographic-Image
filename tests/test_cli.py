@@ -1,7 +1,9 @@
 """The commands, run the way a user would (with the real Argon2 settings)."""
 
 import getpass
+import io
 import os
+import sys
 
 import pytest
 
@@ -149,8 +151,55 @@ def test_progressive_note_comes_before_the_passphrase_prompt(tmp_path, monkeypat
         raise KeyboardInterrupt
 
     monkeypatch.setattr(getpass, "getpass", stop_at_prompt)
-    with pytest.raises(KeyboardInterrupt):
-        main(["embed", str(cover), "-o", str(tmp_path / "out.jpg"), "-m", "hello"])
+    assert main(["embed", str(cover), "-o", str(tmp_path / "out.jpg"), "-m", "hello"]) == 130
+
+
+def test_ctrl_c_cancels_cleanly(cover, tmp_path, monkeypatch, capsys):
+    def press_ctrl_c(prompt=""):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(getpass, "getpass", press_ctrl_c)
+    out = tmp_path / "out.png"
+    assert main(["embed", str(cover), "-o", str(out), "-m", "hello"]) == 130
+    assert "Cancelled" in capsys.readouterr().err
+    assert not out.exists()
+
+
+class FakeTerminal(io.StringIO):
+    def isatty(self):
+        return True
+
+
+def test_message_typed_at_the_prompt(cover, tmp_path, type_passphrases, monkeypatch, capsys):
+    """Keeps the message out of the shell's history, unlike -m."""
+    monkeypatch.setattr(sys, "stdin", FakeTerminal("a private message\n"))
+    out = tmp_path / "out.png"
+    type_passphrases(PASS, PASS)
+    assert main(["embed", str(cover), "-o", str(out)]) == 0
+    assert "Type the message" in capsys.readouterr().out
+
+    type_passphrases(PASS)
+    assert main(["extract", str(out)]) == 0
+    assert capsys.readouterr().out == "a private message\n"  # the Enter before Ctrl+Z isn't kept
+
+
+def test_message_piped_in(cover, tmp_path, type_passphrases, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO("piped café\n".encode())))
+    out = tmp_path / "out.png"
+    type_passphrases(PASS, PASS)
+    assert main(["embed", str(cover), "-o", str(out)]) == 0
+    assert "Type the message" not in capsys.readouterr().out
+
+    type_passphrases(PASS)
+    main(["extract", str(out), "-o", str(tmp_path / "message.txt")])
+    assert (tmp_path / "message.txt").read_bytes() == "piped café\n".encode()  # kept exactly
+
+
+@pytest.mark.parametrize(("passphrase", "noted"), [("short", True), ("several random words", False)])
+def test_short_passphrase_gets_a_note(passphrase, noted, cover, tmp_path, type_passphrases, capsys):
+    type_passphrases(passphrase, passphrase)
+    assert main(["embed", str(cover), "-o", str(tmp_path / "out.png"), "-m", "hello"]) == 0
+    assert ("passphrase is short" in capsys.readouterr().out) == noted
 
 
 def test_missing_file(tmp_path, capsys):

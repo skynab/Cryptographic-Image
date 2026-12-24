@@ -135,18 +135,51 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
     3.1–3.5× fewer changes than plain embedding.
   - The hiding layout changed, so images made with steps 4–5 can't be read.
     None were shared.
-- [ ] **7. Hardening and testing.** PSNR / SSIM quality scores, before/after
+- [x] **7. Hardening and testing.** PSNR / SSIM quality scores, before/after
   coefficient histograms, standard detection tests, metadata hygiene (keep the
   original camera info, add nothing that points to the tool), safe size limits,
-  clear error messages. Also: re-saved PNGs use Pillow's compression settings,
-  not the original encoder's, so file size and internal structure can change.
-  Look at matching the original more closely. For JPEGs, still not matched:
-  restart markers (DRI), a camera's own fixed Huffman tables (they become
-  libjpeg's optimized ones), progressive scan layout, and file timestamps.
-  Also try real camera photos, not just generated test images. Add a saved
-  sample image with a known message to the tests, so the whole hiding layout is
-  pinned and future changes can't make existing images unreadable. With fewer
-  changes per bit since step 6, check whether the 2% limit can safely go up.
+  clear error messages. Done (except real photos, below):
+  - **Format pinned:** `tests/data/sample_v1.png` and `.jpg` hold a known
+    message made with the real settings; `tests/test_compatibility.py` checks
+    they still decode.
+  - **PNG files** are now the original's chunks, byte for byte and in order,
+    with only the image data replaced and cut into pieces of the original's
+    size. Before, Pillow dropped gamma, color space, background and timestamp
+    chunks. Interlaced PNGs get a warning (Pillow can't write them); animated and
+    cut-off PNGs are refused.
+  - **JPEG files:** restart markers can't be written by `jpeglib`, so files
+    that have them get a warning; cut-off JPEGs are refused. A test checks that
+    no new segments or chunks appear and no tool or library names are added.
+  - **Saving is atomic:** a temporary file next to the target (named after the
+    target, not the tool), moved into place only once complete. A failed save
+    leaves an existing file untouched and nothing behind.
+  - **Commands:** leaving out `-m` and `-f` asks for the message at a prompt (or
+    reads piped input), which keeps it out of the shell's history file. Ctrl+C
+    exits cleanly, short passphrases (under 12 characters) get a note, and
+    over-large images are refused with a clear message.
+  - **Evaluation:** `tools/evaluate.py` reports changes, PSNR, SSIM and three
+    classic detectors (sample pairs analysis, calibrated HCF centre of mass,
+    Fridrich calibration), next to the original and cruder controls.
+    `tests/test_evaluate.py` checks the detectors still catch crude hiding.
+    Results on natural-looking synthetic photos, at the 2% limit:
+
+    | Image | Detector | This tool | Plain (steps 4/5) | Heavy control |
+    |---|---|---|---|---|
+    | 12 MP JPEG q90 | calibration shift | +0.46 pts | +1.45 | +7.27 (5% changed) |
+    | 1600×1200 JPEG q75 | calibration shift | +0.73 | +1.63 | +7.53 (5% changed) |
+    | Full-HD PNG | SPA shift | −0.01 | +0.14 | +1.89 (LSB overwrite) |
+    | Full-HD PNG | HCF shift | +0.05% | +0.69% | +0.62% (LSB overwrite) |
+
+    PSNR at the limit is 64–73 dB, SSIM 0.9997 or higher. Untouched images
+    differ from each other on the calibration score by far more (−12.5 vs +42.9)
+    than this tool shifts it.
+  - **Safe limit kept at 2%.** Classic detectors barely move at that level, but
+    modern machine-learning detectors are stronger and real photos are untested.
+    2% already holds about 7.6 KB in a 12 MP photo.
+  - **Still open:** testing on real camera photos (none in the repository yet).
+    Left as they are on purpose: file timestamps (a new file normally has a new
+    date), and the PNG compression stream itself, which differs from the
+    original encoder's.
 - [ ] **8. Optional extras.** Simple GUI; public-key mode (encrypt to the
   recipient's key, so no shared passphrase); error correction so messages can
   survive mild re-compression; syndrome-trellis codes (the method used by
@@ -157,7 +190,7 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
 
 ```
 stego capacity photo.jpg
-stego embed photo.jpg -o out.jpg -m "message"   (asks for the passphrase twice)
+stego embed photo.jpg -o out.jpg                 (asks for the message, then the passphrase twice)
 stego extract out.jpg                            (asks for the passphrase, prints the message)
 ```
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import os
 import sys
 from pathlib import Path
 
@@ -15,6 +16,11 @@ _AFTER_EMBEDDING = (
     "Share this file exactly as it is, for example as an email attachment or a cloud link. "
     "Apps that re-save images (most social media and messaging apps) will erase the message.\n"
     "Delete the original image, so the two can never be compared."
+)
+_SHORT_PASSPHRASE = 12
+_SHORT_PASSPHRASE_NOTE = (
+    "Note: This passphrase is short. Anyone who gets the image can try to guess it, as often as "
+    "they like; several random words make it far stronger."
 )
 
 
@@ -31,8 +37,13 @@ def build_parser() -> argparse.ArgumentParser:
     emb = sub.add_parser("embed", help="Encrypt a message and hide it in an image.")
     emb.add_argument("cover", help="Image to hide the message in.")
     emb.add_argument("-o", "--output", required=True, help="Where to write the new image.")
-    source = emb.add_mutually_exclusive_group(required=True)
-    source.add_argument("-m", "--message", help="Message text.")
+    source = emb.add_mutually_exclusive_group()
+    source.add_argument(
+        "-m",
+        "--message",
+        help="Message text. Your shell saves the commands you type, so for anything private leave "
+        "out -m and -f, and type the message at the prompt instead.",
+    )
     source.add_argument("-f", "--message-file", help="Read the message from this file.")
     emb.add_argument("--force", action="store_true", help="Replace the output file if it exists.")
 
@@ -50,7 +61,21 @@ def _ask_passphrase(*, confirm: bool) -> str:
         raise StegoError("The passphrase must not be empty.")
     if confirm and getpass.getpass("Repeat passphrase: ") != passphrase:
         raise StegoError("The two passphrases don't match.")
+    if confirm and len(passphrase) < _SHORT_PASSPHRASE:
+        print(_SHORT_PASSPHRASE_NOTE)
     return passphrase
+
+
+def _read_message(args: argparse.Namespace) -> bytes:
+    if args.message is not None:
+        return args.message.encode("utf-8")
+    if args.message_file is not None:
+        return Path(args.message_file).read_bytes()
+    if not sys.stdin.isatty():  # piped in
+        return sys.stdin.buffer.read()
+    end = "Ctrl+Z, then Enter" if os.name == "nt" else "Ctrl+D"
+    print(f"Type the message. When you're done, press Enter, then {end}:")
+    return sys.stdin.read().removesuffix("\n").encode("utf-8")
 
 
 def _check_output(path: Path, force: bool) -> None:
@@ -81,10 +106,7 @@ def _embed(args: argparse.Namespace) -> int:
             "Any other format would destroy the hidden message."
         )
     _check_output(output, args.force)
-    if args.message is not None:
-        message = args.message.encode("utf-8")
-    else:
-        message = Path(args.message_file).read_bytes()
+    message = _read_message(args)
     if not message:
         raise StegoError("The message is empty.")
     core.check_fits(carrier, message)  # before asking for the passphrase
@@ -132,6 +154,11 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as error:  # missing file, no permission, ...
         detail = f"{error.filename}: {error.strerror}" if error.filename and error.strerror else error
         print(f"stego: {detail}", file=sys.stderr)
+    except EOFError:  # input closed at a prompt
+        print("\nstego: Nothing was entered.", file=sys.stderr)
+    except KeyboardInterrupt:  # Ctrl+C
+        print("\nstego: Cancelled.", file=sys.stderr)
+        return 130
     return 1
 
 
