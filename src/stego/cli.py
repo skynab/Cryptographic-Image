@@ -8,20 +8,9 @@ import os
 import sys
 from pathlib import Path
 
-from stego import core
+from stego import core, notes
 from stego.carriers import open_carrier
 from stego.errors import StegoError
-
-_AFTER_EMBEDDING = (
-    "Share this file exactly as it is, for example as an email attachment or a cloud link. "
-    "Apps that re-save images (most social media and messaging apps) will erase the message.\n"
-    "Delete the original image, so the two can never be compared."
-)
-_SHORT_PASSPHRASE = 12
-_SHORT_PASSPHRASE_NOTE = (
-    "Note: This passphrase is short. Anyone who gets the image can try to guess it, as often as "
-    "they like; several random words make it far stronger."
-)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -57,12 +46,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _ask_passphrase(*, confirm: bool) -> str:
     passphrase = getpass.getpass("Passphrase: ")
-    if not passphrase:
-        raise StegoError("The passphrase must not be empty.")
-    if confirm and getpass.getpass("Repeat passphrase: ") != passphrase:
-        raise StegoError("The two passphrases don't match.")
-    if confirm and len(passphrase) < _SHORT_PASSPHRASE:
-        print(_SHORT_PASSPHRASE_NOTE)
+    notes.check_passphrase(passphrase)
+    if confirm:
+        notes.check_passphrase(passphrase, getpass.getpass("Repeat passphrase: "))
+        if len(passphrase) < notes.SHORT_PASSPHRASE:
+            print(f"Note: {notes.SHORT_PASSPHRASE_NOTE}")
     return passphrase
 
 
@@ -92,7 +80,7 @@ def _capacity(args: argparse.Namespace) -> int:
     carrier = open_carrier(args.image)
     print(f"{args.image}: {carrier.kind} image with {carrier.usable_count:,} usable values.")
     print(f"It can safely hide a message of up to {core.safe_capacity(carrier):,} bytes.")
-    print("Text usually compresses, so somewhat longer text often fits too.")
+    print(notes.COMPRESSION_NOTE)
     _print_warnings(carrier)
     return 0
 
@@ -100,11 +88,7 @@ def _capacity(args: argparse.Namespace) -> int:
 def _embed(args: argparse.Namespace) -> int:
     output = Path(args.output)
     carrier = open_carrier(args.cover)
-    if output.suffix.lower() not in carrier.extensions:
-        raise StegoError(
-            f"Save the result as a {carrier.extensions[0]} file. "
-            "Any other format would destroy the hidden message."
-        )
+    notes.check_result_type(carrier, output)
     _check_output(output, args.force)
     message = _read_message(args)
     if not message:
@@ -114,12 +98,8 @@ def _embed(args: argparse.Namespace) -> int:
 
     result = core.hide(carrier, message, _ask_passphrase(confirm=True))
     carrier.save(output)
-    share = result.values_changed / carrier.spot_count
-    print(
-        f"Hid {len(message):,} bytes in {output} by changing {result.values_changed:,} "
-        f"of its {carrier.spot_count:,} values by one ({share:.4%})."
-    )
-    print(_AFTER_EMBEDDING)
+    print(notes.hiding_summary(len(message), output, result, carrier))
+    print(notes.AFTER_HIDING)
     return 0
 
 
@@ -149,11 +129,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return _COMMANDS[args.command](args)
-    except StegoError as error:
-        print(f"stego: {error}", file=sys.stderr)
-    except OSError as error:  # missing file, no permission, ...
-        detail = f"{error.filename}: {error.strerror}" if error.filename and error.strerror else error
-        print(f"stego: {detail}", file=sys.stderr)
+    except (StegoError, OSError) as error:  # OSError: missing file, no permission, ...
+        print(f"stego: {notes.describe(error)}", file=sys.stderr)
     except EOFError:  # input closed at a prompt
         print("\nstego: Nothing was entered.", file=sys.stderr)
     except KeyboardInterrupt:  # Ctrl+C

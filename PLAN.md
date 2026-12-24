@@ -228,13 +228,33 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
     The safe limit stays at 2%.
   - Speed: embedding a short message in a 12 MP JPEG or full-HD PNG takes about
     2–3 s (7–8 s at the limit), up from about 0.5 s. Extracting takes under 1 s.
-- [ ] **8. Other optional extras.** Simple GUI; public-key mode (encrypt to the
-  recipient's key, so no shared passphrase); error correction so messages can
-  survive mild re-compression.
+- [x] **8b. Simple GUI.** A window for hiding and reading messages without a
+  terminal: `stego-gui`, or `python -m stego.gui`. Done in `src/stego/gui.py`,
+  with Tkinter (part of Python, so no new dependencies):
+  - Two pages. "Hide a message": choose the image (its safe limit and any notes
+    appear at once), type the message (a counter shows its compressed size against
+    the limit), the passphrase twice, then choose where to save. "Read a message":
+    choose the image, give the passphrase; the message appears in a read-only box,
+    and "Save the message as a file" handles messages that aren't text.
+  - The same checks and texts as the command line (`src/stego/notes.py`, shared
+    by both): every problem is reported before the save dialog opens, the result
+    must keep its format, short passphrases get a note, and the sharing advice is
+    shown after hiding.
+  - Hiding and reading run in the background, so the window stays responsive. It
+    won't close until the work is done, so no file is left half written.
+  - Passphrases are cleared after each use, and a new read clears the previous
+    message from the screen. Nothing is written except the files chosen; Windows'
+    file dialogs do remember recent folders, as for every program.
+  - `tests/test_gui.py` drives the real window (fields, buttons; only the file
+    dialogs are replaced) and is skipped where no display is available.
+- [ ] **8. Other optional extras.** Public-key mode (encrypt to the recipient's
+  key, so no shared passphrase); error correction so messages can survive mild
+  re-compression.
 
 ## Commands
 
 ```
+stego-gui                                        (a window for all of the below)
 stego capacity photo.jpg
 stego embed photo.jpg -o out.jpg                 (asks for the message, then the passphrase twice)
 stego extract out.jpg                            (asks for the passphrase, prints the message)

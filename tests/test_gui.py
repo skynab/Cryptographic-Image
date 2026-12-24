@@ -1,0 +1,198 @@
+"""The window, driven the way a person would: fill in the fields, press the buttons.
+
+File dialogs are replaced by functions that return a chosen path. Skipped where no display is
+available.
+"""
+
+import os
+import time
+
+import pytest
+
+tk = pytest.importorskip("tkinter")
+
+from images import photo_like  # noqa: E402
+from stego import core, gui  # noqa: E402
+from stego.carriers import open_carrier  # noqa: E402
+
+PASS = "correct horse battery staple"
+MESSAGE = "Meet at the café at 9.\nBring the blue notebook."
+
+
+@pytest.fixture(scope="module")
+def root():
+    """One hidden window for all tests: starting Tk is slow, and repeating it can fail on Windows."""
+    try:
+        window = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display to open a window on")
+    window.withdraw()
+    yield window
+    window.destroy()
+
+
+@pytest.fixture
+def app(root, fast_kdf):
+    window = gui.App(root, params=fast_kdf)
+    yield window
+    finish(window)  # don't leave work running into the next test
+    for child in root.winfo_children():
+        child.destroy()
+
+
+@pytest.fixture
+def cover(tmp_path):
+    path = tmp_path / "holiday.png"
+    photo_like().save(path)
+    return path
+
+
+def choose(monkeypatch, path):
+    """The next file dialog "chooses" ``path``."""
+    monkeypatch.setattr(gui.filedialog, "asksaveasfilename", lambda **_: str(path))
+    monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **_: str(path))
+
+
+def finish(app, timeout=30):
+    """Let the window run until the background work is done."""
+    deadline = time.monotonic() + timeout
+    app.root.update()
+    while app.busy:
+        assert time.monotonic() < deadline, "the window never finished"
+        app.root.update()
+        time.sleep(0.01)
+    app.root.update()
+
+
+def fill_hide_page(app, monkeypatch, cover, message=MESSAGE, passphrase=PASS, repeat=PASS):
+    page = app.hide_page
+    choose(monkeypatch, cover)
+    page.choose_cover()
+    page.message.insert("1.0", message)
+    page.passphrase.set(passphrase)
+    page.repeat.set(repeat)
+    return page
+
+
+def status(page):
+    return page.status.cget("text")
+
+
+def test_hide_then_read(app, cover, tmp_path, monkeypatch, fast_kdf):
+    page = fill_hide_page(app, monkeypatch, cover)
+    assert "PNG image. It can safely hide up to" in page.cover_info.cget("text")
+
+    out = tmp_path / "out.png"
+    choose(monkeypatch, out)
+    page.hide_button.invoke()
+    finish(app)
+    assert "Hid 48 bytes" in status(page) and "Delete the original" in status(page)
+    assert page.passphrase.get() == page.repeat.get() == ""
+    assert core.reveal(open_carrier(out), PASS, params=fast_kdf) == MESSAGE.encode()
+
+    reader = app.read_page
+    choose(monkeypatch, out)
+    reader.choose_image()
+    reader.passphrase.set(PASS)
+    reader.read_button.invoke()
+    finish(app)
+    assert reader.message.get("1.0", "end-1c") == MESSAGE
+    assert "Found a 48-byte message" in status(reader)
+    assert reader.passphrase.get() == ""
+
+    saved = tmp_path / "message.txt"
+    choose(monkeypatch, saved)
+    reader.save_button.invoke()
+    assert saved.read_bytes() == MESSAGE.encode()
+
+
+def test_problems_are_shown_before_asking_where_to_save(app, cover, monkeypatch):
+    page = fill_hide_page(app, monkeypatch, cover, repeat="something else")
+    monkeypatch.setattr(gui.filedialog, "asksaveasfilename", lambda **_: pytest.fail("asked where to save"))
+    page.hide_button.invoke()
+    assert status(page) == "The two passphrases don't match."
+
+    page.repeat.set(PASS)
+    page.message.delete("1.0", "end")
+    page.hide_button.invoke()
+    assert status(page) == "The message is empty."
+
+
+def test_message_size_is_counted_against_the_limit(app, cover, monkeypatch):
+    page = fill_hide_page(app, monkeypatch, cover, message="x" * 10)
+    page._update_size()
+    limit = core.safe_capacity(open_carrier(cover))
+    assert page.size.cget("text").endswith(f"of {limit:,} bytes")
+
+    page.message.delete("1.0", "end")
+    page.message.insert("1.0", os.urandom(800).hex())  # random, so it hardly compresses
+    page._update_size()
+    assert page.size.cget("text").endswith("too long")
+
+
+def test_short_passphrase_gets_a_note(app):
+    page = app.hide_page
+    page.passphrase.set("short")
+    assert "short" in page.passphrase_note.cget("text")
+    page.passphrase.set("several random words here")
+    assert page.passphrase_note.cget("text") == ""
+
+
+def test_result_must_keep_the_format(app, cover, tmp_path, monkeypatch):
+    page = fill_hide_page(app, monkeypatch, cover)
+    choose(monkeypatch, tmp_path / "out.jpg")
+    page.hide_button.invoke()
+    assert "Save the result as a .png file" in status(page)
+    assert not (tmp_path / "out.jpg").exists()
+
+
+def test_wrong_passphrase_finds_nothing(app, cover, monkeypatch):
+    reader = app.read_page
+    choose(monkeypatch, cover)
+    reader.choose_image()
+    reader.passphrase.set("wrong passphrase")
+    reader.read_button.invoke()
+    finish(app)
+    assert "No hidden message found" in status(reader)
+    assert reader.save_button.instate(["disabled"])
+
+
+def test_a_message_that_isnt_text_can_be_saved(app, cover, tmp_path, monkeypatch, fast_kdf):
+    data = bytes(range(256))
+    carrier = open_carrier(cover)
+    core.hide(carrier, data, PASS, params=fast_kdf)
+    carrier.save(cover)
+
+    reader = app.read_page
+    choose(monkeypatch, cover)
+    reader.choose_image()
+    reader.passphrase.set(PASS)
+    reader.read_button.invoke()
+    finish(app)
+    assert "isn't plain text" in status(reader)
+    assert reader.message.get("1.0", "end-1c") == ""
+
+    saved = tmp_path / "message.bin"
+    choose(monkeypatch, saved)
+    reader.save_button.invoke()
+    assert saved.read_bytes() == data
+
+
+def test_found_message_cant_be_edited(app):
+    reader = app.read_page
+    reader._show(b"original")
+    reader.message.focus_force()
+    reader.message.event_generate("<Key>", keysym="x")
+    reader.message.event_generate("<<Paste>>")
+    assert reader.message.get("1.0", "end-1c") == "original"
+
+
+def test_window_stays_open_while_hiding(app, cover, tmp_path, monkeypatch):
+    page = fill_hide_page(app, monkeypatch, cover)
+    choose(monkeypatch, tmp_path / "out.png")
+    page.hide_button.invoke()
+    assert app.busy
+    app.close()
+    assert "Please wait" in status(page)
+    finish(app)
+    assert "Hid" in status(page)

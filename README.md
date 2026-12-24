@@ -20,6 +20,12 @@ Typing the message at the prompt keeps it out of your shell's history. You can a
 use `-f message.txt` to read it from a file, or `-m "message"` for quick tests, but
 PowerShell saves every command you type, including the message.
 
+If you'd rather not use a terminal, `stego-gui` opens a small window that does the
+same: one page hides a message (choose the image, type the message and a passphrase,
+then choose where to save), the other reads one. It saves nothing but the files you
+choose, though Windows' own file dialogs remember recently used folders, as they do
+for every program.
+
 Share the result exactly as it is (email attachment, cloud link). Apps that re-save
 images, such as most social media and messaging apps, erase the message. Delete the
 original image afterwards so the two can never be compared.
@@ -32,7 +38,8 @@ python -m venv .venv
 .venv\Scripts\python -m pytest
 ```
 
-The `stego` command is then available as `.venv\Scripts\stego`.
+The `stego` command is then available as `.venv\Scripts\stego`, and the window as
+`.venv\Scripts\stego-gui`.
 
 To measure how much hiding changes an image, and how classic detectors react compared
 with cruder methods:
