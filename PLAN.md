@@ -69,8 +69,12 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
 - [x] **2. Encryption and data format.** `pack(message, passphrase) -> bytes` and
   `unpack`, fully testable without any images. Also `derive_position_key` for
   step 3.
-- [ ] **3. Picking the spots.** Repeatable shuffle of usable spots from the
-  passphrase, plus helpers to convert between bits and bytes.
+- [x] **3. Picking the spots.** Repeatable shuffle of usable spots from the
+  passphrase, plus helpers to convert between bits and bytes. Done in
+  `src/stego/positions.py` as `KeyedShuffle`: a 10-round Feistel network keyed by
+  ChaCha20, fitted to the exact number of spots by cycle walking. It computes only
+  the spots a message needs (the first 2,000 of a 12 MP PNG's 36 million in about
+  1 ms). Its output is pinned by a fixed test, since it is part of the format.
 - [ ] **4. PNG version (first working tool).** Pixel changes of ±1 at random
   ("LSB matching"), which is harder to catch than overwriting the lowest bit.
   First complete `embed` / `extract` / `capacity` commands.
