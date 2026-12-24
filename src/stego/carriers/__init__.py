@@ -1,9 +1,14 @@
 """Image formats a message can be hidden in.
 
-A carrier numbers the spots in an image that can each hold one hidden bit (0..slot_count-1).
-It reads the lowest bit of chosen spots, changes chosen spots so their lowest bits match given
-bits, and saves the result. Which spots get used, and in what order, is decided elsewhere
+A carrier numbers the spots in an image that carry hidden bits (0..slot_count-1). It reads the
+lowest bit of chosen spots, changes chosen spots so their lowest bits match given bits, and saves
+the result. Which spots get used, in what order and how the bits are coded is decided elsewhere
 (``stego.core``), so every carrier works the same way from the outside.
+
+The spots are only the values in busy, textured parts of the image, where changes are hardest to
+notice. Each carrier picks them by a rule that embedding can't affect, so the receiver finds
+exactly the same spots after the changes. ``usable_count`` is the number of values that could in
+principle carry data, busy or not; the safe size limit is based on it.
 """
 
 from __future__ import annotations
@@ -22,8 +27,11 @@ from stego.errors import UnsupportedImageError
 class Carrier(Protocol):
     kind: str  # shown to the user, e.g. "PNG"
     extensions: tuple[str, ...]  # file extensions a result may be saved with, preferred first
-    safe_rate: float  # recommended largest share of spots to use
+    safe_rate: float  # hidden bits per usable value, at most
     warnings: list[str]  # things the user should know about this image before using it
+
+    @property
+    def usable_count(self) -> int: ...
 
     @property
     def slot_count(self) -> int: ...

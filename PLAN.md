@@ -115,9 +115,26 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
   - 12 MP test: a 47-byte message changed 420 of 3.5 million values. The count
     of ±1 values moved by 229 out of 2.66 million. Largest pixel change 5/255,
     PSNR 75 dB, file 56 bytes smaller, identical segment layout.
-- [ ] **6. Fewer, smarter changes.** Matrix embedding (several bits per change,
+- [x] **6. Fewer, smarter changes.** Matrix embedding (several bits per change,
   so far fewer values are touched) and content-adaptive selection (prefer busy,
-  textured areas over smooth ones like sky or skin).
+  textured areas over smooth ones like sky or skin). Done:
+  - `src/stego/matrix.py`: binary Hamming codes hide p bits in each group of
+    2^p − 1 spots with at most one change.
+  - `src/stego/core.py`: the 38-byte salt and header get up to 1/8 of the spots
+    (their code depends only on the image), and the payload gets the rest (its
+    code depends on its size, which the header gives). Each uses the largest code
+    that fits, so a message is always spread over the whole image.
+  - Busy areas only, by rules embedding can't change, so the receiver finds the
+    same spots. JPEG uses the busiest blocks (by count of non-zero AC values)
+    that together hold half of all usable values. PNG uses one checkerboard
+    color only, rated by the spread of its four neighbors (all the other color,
+    never changed), and keeps the busier half.
+  - The safe limit is still 2% of all usable values, so capacity is unchanged.
+  - Same test images as steps 4 and 5: a 47-byte message now needs 58 changes
+    instead of 420 (JPEG) or 408 (PNG). A message at the size limit needs about
+    3.1–3.5× fewer changes than plain embedding.
+  - The hiding layout changed, so images made with steps 4–5 can't be read.
+    None were shared.
 - [ ] **7. Hardening and testing.** PSNR / SSIM quality scores, before/after
   coefficient histograms, standard detection tests, metadata hygiene (keep the
   original camera info, add nothing that points to the tool), safe size limits,
@@ -126,10 +143,15 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
   Look at matching the original more closely. For JPEGs, still not matched:
   restart markers (DRI), a camera's own fixed Huffman tables (they become
   libjpeg's optimized ones), progressive scan layout, and file timestamps.
-  Also try real camera photos, not just generated test images.
+  Also try real camera photos, not just generated test images. Add a saved
+  sample image with a known message to the tests, so the whole hiding layout is
+  pinned and future changes can't make existing images unreadable. With fewer
+  changes per bit since step 6, check whether the 2% limit can safely go up.
 - [ ] **8. Optional extras.** Simple GUI; public-key mode (encrypt to the
   recipient's key, so no shared passphrase); error correction so messages can
-  survive mild re-compression.
+  survive mild re-compression; syndrome-trellis codes (the method used by
+  current research tools) in place of Hamming codes, which can weigh each
+  spot's cost individually instead of just "busy or not".
 
 ## Commands
 

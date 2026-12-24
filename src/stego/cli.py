@@ -65,7 +65,7 @@ def _print_warnings(carrier) -> None:
 
 def _capacity(args: argparse.Namespace) -> int:
     carrier = open_carrier(args.image)
-    print(f"{args.image}: {carrier.kind} image with {carrier.slot_count:,} usable values.")
+    print(f"{args.image}: {carrier.kind} image with {carrier.usable_count:,} usable values.")
     print(f"It can safely hide a message of up to {core.safe_capacity(carrier):,} bytes.")
     print("Text usually compresses, so somewhat longer text often fits too.")
     _print_warnings(carrier)
@@ -92,10 +92,10 @@ def _embed(args: argparse.Namespace) -> int:
 
     result = core.hide(carrier, message, _ask_passphrase(confirm=True))
     carrier.save(output)
-    share = result.values_changed / carrier.slot_count
+    share = result.values_changed / carrier.usable_count
     print(
         f"Hid {len(message):,} bytes in {output}, changing {result.values_changed:,} "
-        f"of {carrier.slot_count:,} values ({share:.4%})."
+        f"of {carrier.usable_count:,} values ({share:.4%})."
     )
     print(_AFTER_EMBEDDING)
     return 0

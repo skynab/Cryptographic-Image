@@ -4,10 +4,9 @@ import numpy as np
 import pytest
 from PIL import Image, ImageCms
 
-from images import photo_like, with_transparent_left_half
+from images import photo_like, quiet_left_busy_right, with_transparent_left_half
 from stego import core
 from stego.carriers import open_carrier
-from stego.crypto import HEADER_SIZE, SALT_SIZE
 from stego.errors import CapacityError, DecryptionError, UnsupportedImageError
 
 PASS = "correct horse battery staple"
@@ -62,8 +61,27 @@ def test_values_change_by_at_most_one_and_only_where_needed(tmp_path, fast_kdf):
     diff = after - before
     assert np.abs(diff).max() == 1
     assert np.count_nonzero(diff) == result.values_changed
-    # About half the hidden bits already match the value that's there, so need no change.
-    assert 0.35 < result.values_changed / (8 * result.hidden_bytes) < 0.65
+    # Matrix embedding: each change carries several bits (plain embedding manages about 2).
+    assert 8 * result.hidden_bytes / result.values_changed > 4
+
+
+def test_only_busy_white_squares_change(tmp_path, fast_kdf):
+    cover = save(quiet_left_busy_right(), tmp_path)
+    out, _ = hide_to_file(cover, tmp_path, os.urandom(150), fast_kdf)
+    _, before = pixels(cover)
+    _, after = pixels(out)
+
+    rows, cols = np.nonzero(np.any(after != before, axis=2))
+    assert len(rows) > 0
+    assert np.all((rows + cols) % 2 == 0), "a black square changed"
+    width = before.shape[1]
+    assert cols.min() >= width // 2 - 1, "a pixel in the quiet half changed"
+
+
+def test_receiver_finds_the_same_spots_after_embedding(tmp_path, fast_kdf):
+    cover = save(photo_like(), tmp_path)
+    out, _ = hide_to_file(cover, tmp_path, os.urandom(150), fast_kdf)
+    np.testing.assert_array_equal(open_carrier(out)._used, open_carrier(cover)._used)
 
 
 def test_alpha_and_fully_transparent_pixels_are_untouched(tmp_path, fast_kdf):
@@ -130,8 +148,11 @@ def test_reveal_reads_only_the_spots_it_needs(tmp_path, fast_kdf, monkeypatch):
             pass
         return sum(sizes)
 
-    assert spots_read(PASS) == 8 * result.hidden_bytes
-    assert spots_read("wrong passphrase") == 8 * (SALT_SIZE + HEADER_SIZE)
+    layout = core._Layout(open_carrier(out).slot_count)
+    prefix = layout.next_region(8 * core.PREFIX_SIZE)
+    payload = layout.next_region(8 * (result.hidden_bytes - core.PREFIX_SIZE))
+    assert spots_read("wrong passphrase") == prefix.stop  # stops after the salt and header
+    assert spots_read(PASS) == payload.stop
 
 
 # --- Size limits -----------------------------------------------------------------------------

@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from PIL import Image, ImageCms
 
-from images import photo_like
+from images import photo_like, quiet_left_busy_right
 from stego import core
 from stego.carriers import open_carrier
 from stego.carriers.jpeg import JpegCarrier, _header, _huffman_tables
@@ -93,6 +93,33 @@ def test_only_nonzero_ac_values_change_and_only_by_one_step(tmp_path, fast_kdf):
     ones = np.abs(old) == 1
     assert np.all(np.abs(new[ones]) == 2)
     assert np.all(np.abs(new[~ones]) == np.abs(old[~ones]) - 1)
+    # Matrix embedding: each change carries several bits (plain embedding manages about 2).
+    assert 8 * result.hidden_bytes / result.values_changed > 4
+
+
+def test_only_busy_blocks_change(tmp_path, fast_kdf):
+    cover = save_jpeg(quiet_left_busy_right(size=(640, 480)), tmp_path)
+    out, _ = hide_to_file(cover, tmp_path, os.urandom(150), fast_kdf)
+    _, cols = np.nonzero(np.any(decoded(out) != decoded(cover), axis=2))
+    assert len(cols) > 0
+    # Each changed block changes only its own 8x8 pixels (plus at most a pixel of color blur).
+    assert cols.min() >= 320 - 2, "a block in the quiet half changed"
+
+
+def test_receiver_finds_the_same_spots_after_embedding(tmp_path, fast_kdf):
+    cover = save_jpeg(photo(), tmp_path)
+    out, _ = hide_to_file(cover, tmp_path, os.urandom(150), fast_kdf)
+    np.testing.assert_array_equal(open_carrier(out)._spots, open_carrier(cover)._spots)
+
+
+def test_spots_are_the_busiest_blocks_holding_half_the_usable_values(tmp_path):
+    cover = save_jpeg(photo(), tmp_path)
+    blocks = coefficients(cover)[0].reshape(-1, 64)
+    busyness = np.count_nonzero(blocks[:, 1:], axis=1)
+    carrier = open_carrier(cover)
+    chosen = np.unique(carrier._spots // 64)
+    assert busyness[chosen].min() >= busyness[np.setdiff1d(np.arange(len(blocks)), chosen)].max()
+    assert 0.5 <= carrier.slot_count / carrier.usable_count < 0.65
 
 
 def test_the_picture_barely_changes(tmp_path, fast_kdf):
@@ -108,8 +135,8 @@ def test_capacity_counts_nonzero_ac_values(tmp_path):
     blocks = values.reshape(-1, 64)
     carrier = open_carrier(cover)
     assert isinstance(carrier, JpegCarrier)
-    assert carrier.slot_count == np.count_nonzero(blocks[:, 1:])
-    assert core.safe_capacity(carrier) == int(carrier.slot_count * 0.02) // 8 - 54
+    assert carrier.usable_count == np.count_nonzero(blocks[:, 1:])
+    assert core.safe_capacity(carrier) == int(carrier.usable_count * 0.02) // 8 - 54
 
 
 # --- File structure --------------------------------------------------------------------------

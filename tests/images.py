@@ -14,6 +14,16 @@ def photo_like(mode: str = "RGB", size: tuple[int, int] = (320, 240), seed: int 
     return Image.fromarray(rgb).convert(mode)
 
 
+def quiet_left_busy_right(size: tuple[int, int] = (320, 240), seed: int = 0) -> Image.Image:
+    """Mid-gray with faint noise on the left half and strong texture on the right half."""
+    rng = np.random.default_rng(seed)
+    width, height = size
+    noise = rng.normal(0, 1, (height, width, 3))
+    noise[:, : width // 2] *= 2
+    noise[:, width // 2 :] *= 25
+    return Image.fromarray(np.clip(128 + noise, 0, 255).astype(np.uint8))
+
+
 def with_transparent_left_half(image: Image.Image) -> Image.Image:
     """RGBA copy whose left half is fully transparent and right half half-transparent."""
     rgba = np.array(image.convert("RGBA"))

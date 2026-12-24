@@ -2,7 +2,12 @@
 
 A JPEG stores each 8x8 block of each color channel as 64 rounded-off frequency values. Value 0
 of each block (DC) is the block's average brightness; the other 63 (AC) are finer detail, and
-most of them are rounded to zero. The spots used here are the AC values that are not zero.
+most of them are rounded to zero. The usable values are the AC values that are not zero.
+
+Only the busiest blocks carry data: a block's busyness is how many non-zero AC values it has, and
+the busiest blocks that together hold half of all usable values are chosen. Embedding never turns
+a zero into a non-zero or back, so every block's busyness, and with it the choice, is the same for
+the receiver. The spots are the non-zero AC values of the chosen blocks.
 
 To store a bit, a value whose lowest bit is already right stays as it is. Otherwise it moves one
 step toward zero, the direction stronger compression pushes values, as the F5 method does. The
@@ -44,7 +49,7 @@ _PROGRESSIVE_NOTE = (
 class JpegCarrier:
     kind = "JPEG"
     extensions = (".jpg", ".jpeg")
-    safe_rate = 0.02  # use at most 1 in 50 non-zero AC values (to be revisited in step 7)
+    safe_rate = 0.02  # at most 1 hidden bit per 50 non-zero AC values (revisit in step 7)
 
     def __init__(self, path: str | PathLike, image: Image.Image):
         if image.mode == "CMYK":
@@ -59,8 +64,16 @@ class JpegCarrier:
         self._channels = [c for c in (self._jpeg.Y, self._jpeg.Cb, self._jpeg.Cr) if c is not None]
         # All channels' coefficients in one array, 64 per block, DC first in each block.
         self._coefficients = np.concatenate([c.reshape(-1) for c in self._channels]).astype(np.int16)
-        block, k = np.nonzero(self._coefficients.reshape(-1, 64)[:, 1:])
+        nonzero_ac = self._coefficients.reshape(-1, 64)[:, 1:] != 0
+        busyness = nonzero_ac.sum(axis=1)
+        self._usable_count = int(busyness.sum())
+        chosen = busyness >= _busy_threshold(busyness)
+        block, k = np.nonzero(nonzero_ac & chosen[:, None])
         self._spots = block * 64 + 1 + k
+
+    @property
+    def usable_count(self) -> int:
+        return self._usable_count
 
     @property
     def slot_count(self) -> int:
@@ -93,6 +106,13 @@ class JpegCarrier:
             self._jpeg.write_dct(str(path), flags=["+OPTIMIZE_CODING"])
             written = path.read_bytes()
         path.write_bytes(_with_metadata_from(self._original, written))
+
+
+def _busy_threshold(busyness: np.ndarray) -> int:
+    """The largest t such that blocks with at least t non-zero AC values hold half of all of them."""
+    held_at_level = np.bincount(busyness, minlength=64) * np.arange(64)
+    held_from_level_up = np.cumsum(held_at_level[::-1])[::-1]
+    return int(np.flatnonzero(2 * held_from_level_up >= held_from_level_up[0]).max())
 
 
 def _header(data: bytes) -> tuple[list[tuple[int, bytes]], int]:
