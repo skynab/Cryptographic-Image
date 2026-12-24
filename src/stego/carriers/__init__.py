@@ -14,14 +14,16 @@ from typing import Protocol
 import numpy as np
 from PIL import Image, UnidentifiedImageError
 
+from stego.carriers.jpeg import JpegCarrier
 from stego.carriers.png import PngCarrier
 from stego.errors import UnsupportedImageError
 
 
 class Carrier(Protocol):
     kind: str  # shown to the user, e.g. "PNG"
-    extension: str  # the file extension a result must be saved with
+    extensions: tuple[str, ...]  # file extensions a result may be saved with, preferred first
     safe_rate: float  # recommended largest share of spots to use
+    warnings: list[str]  # things the user should know about this image before using it
 
     @property
     def slot_count(self) -> int: ...
@@ -44,5 +46,5 @@ def open_carrier(path: str | PathLike) -> Carrier:
         if image.format == "PNG":
             return PngCarrier(image)
         if image.format == "JPEG":
-            raise UnsupportedImageError("JPEG images aren't supported yet. Use a PNG for now.")
-        raise UnsupportedImageError(f"{image.format} images aren't supported. Use a PNG.")
+            return JpegCarrier(path, image)
+        raise UnsupportedImageError(f"{image.format} images aren't supported. Use a JPEG or PNG.")

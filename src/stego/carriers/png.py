@@ -25,7 +25,7 @@ _KEPT_INFO = ("icc_profile", "exif", "dpi")
 
 class PngCarrier:
     kind = "PNG"
-    extension = ".png"
+    extensions = (".png",)
     safe_rate = 0.02  # use at most 1 in 50 color values (to be revisited in step 7)
 
     def __init__(self, image: Image.Image):
@@ -39,6 +39,7 @@ class PngCarrier:
                 "Re-save it with an alpha channel, or without transparency."
             )
         self.mode = image.mode
+        self.warnings: list[str] = []
         self._array = np.array(image)  # (height, width) or (height, width, channels), uint8
         self._pixels = self._array.reshape(image.width * image.height, -1)  # view, one row per pixel
         self._colors = _COLOR_CHANNELS[image.mode]

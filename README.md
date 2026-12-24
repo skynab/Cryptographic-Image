@@ -5,13 +5,15 @@ See [PLAN.md](PLAN.md) for the design and build steps.
 
 ## Usage
 
-PNG images only for now (JPEG is next).
+Works with JPEG and PNG images. A JPEG straight from a camera or phone is the best
+choice: the message goes into its compression data, so any change looks like ordinary
+JPEG noise. The result keeps the original's format (JPEG in, JPEG out).
 
 ```powershell
-stego capacity photo.png                          # how much can be hidden safely
-stego embed photo.png -o out.png -m "message"     # or -f message.txt; asks for a passphrase twice
-stego extract out.png                             # asks for the passphrase, prints the message
-stego extract out.png -o message.txt              # or save it to a file
+stego capacity photo.jpg                          # how much can be hidden safely
+stego embed photo.jpg -o out.jpg -m "message"     # or -f message.txt; asks for a passphrase twice
+stego extract out.jpg                             # asks for the passphrase, prints the message
+stego extract out.jpg -o message.txt              # or save it to a file
 ```
 
 Share the result exactly as it is (email attachment, cloud link). Apps that re-save

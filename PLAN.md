@@ -92,10 +92,29 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
     without `--force`, and refuse to save a PNG result in a lossy format.
   - Full-HD test: a 47-byte message changed 408 of 6.2 million values by 1;
     PSNR 90 dB.
-- [ ] **5. JPEG version.** Read and write the stored coefficients with `jpeglib`,
+- [x] **5. JPEG version.** Read and write the stored coefficients with `jpeglib`,
   keeping the original quantization tables and never re-saving the image. Only
   change coefficients that are already nonzero (F5 / nsF5 style). This is the
-  main "looks like compression artifacts" mode.
+  main "looks like compression artifacts" mode. Done in
+  `src/stego/carriers/jpeg.py`:
+  - Spots are the non-zero AC coefficients of every channel. DC values and
+    zeros are never touched. A value that needs changing steps one closer to
+    zero (as stronger compression would), except ±1, which goes to ±2 so it
+    never becomes zero and drops out of the receiver's spot list.
+  - Coefficients are written back exactly; quantization tables, chroma
+    subsampling and odd image sizes all survive. The original's metadata
+    segments (JFIF, EXIF, ICC profile, comments) are spliced back in their
+    original order, because the encoder otherwise adds a second JFIF header (or
+    one a camera file never had). Optimized Huffman tables stay optimized and
+    standard ones stay standard.
+  - Progressive JPEGs come out as baseline (`jpeglib` can't write progressive
+    from coefficients). The tool says so before asking for the passphrase. CMYK
+    JPEGs are refused.
+  - Safe limit for now: at most 2% of non-zero AC values (about 8.7 KB in a
+    12 MP photo). Revisit in step 7.
+  - 12 MP test: a 47-byte message changed 420 of 3.5 million values. The count
+    of ±1 values moved by 229 out of 2.66 million. Largest pixel change 5/255,
+    PSNR 75 dB, file 56 bytes smaller, identical segment layout.
 - [ ] **6. Fewer, smarter changes.** Matrix embedding (several bits per change,
   so far fewer values are touched) and content-adaptive selection (prefer busy,
   textured areas over smooth ones like sky or skin).
@@ -104,16 +123,19 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
   original camera info, add nothing that points to the tool), safe size limits,
   clear error messages. Also: re-saved PNGs use Pillow's compression settings,
   not the original encoder's, so file size and internal structure can change.
-  Look at matching the original more closely.
+  Look at matching the original more closely. For JPEGs, still not matched:
+  restart markers (DRI), a camera's own fixed Huffman tables (they become
+  libjpeg's optimized ones), progressive scan layout, and file timestamps.
+  Also try real camera photos, not just generated test images.
 - [ ] **8. Optional extras.** Simple GUI; public-key mode (encrypt to the
   recipient's key, so no shared passphrase); error correction so messages can
   survive mild re-compression.
 
-## Planned commands
+## Commands
 
 ```
 stego capacity photo.jpg
-stego embed photo.jpg -o out.jpg -m "message"   (asks for the passphrase)
+stego embed photo.jpg -o out.jpg -m "message"   (asks for the passphrase twice)
 stego extract out.jpg                            (asks for the passphrase, prints the message)
 ```
 

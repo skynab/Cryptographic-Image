@@ -120,6 +120,39 @@ def test_problems_are_reported_before_asking_for_a_passphrase(cover, tmp_path, t
     assert "empty" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("extension", [".jpg", ".jpeg", ".JPG"])
+def test_jpeg_embed_then_extract(extension, tmp_path, type_passphrases, capsys):
+    cover = tmp_path / "cover.jpg"
+    photo_like(size=(640, 480)).save(cover, quality=90)
+    out = tmp_path / f"out{extension}"
+    type_passphrases(PASS, PASS)
+    assert main(["embed", str(cover), "-o", str(out), "-m", "hello from a JPEG"]) == 0
+
+    type_passphrases(PASS)
+    assert main(["extract", str(out)]) == 0
+    assert capsys.readouterr().out.endswith("hello from a JPEG\n")
+
+
+def test_jpeg_output_must_stay_jpeg(tmp_path, capsys):
+    cover = tmp_path / "cover.jpg"
+    photo_like().save(cover)
+    assert main(["embed", str(cover), "-o", str(tmp_path / "out.png"), "-m", "hello"]) == 1
+    assert "Save the result as a .jpg file" in capsys.readouterr().err
+
+
+def test_progressive_note_comes_before_the_passphrase_prompt(tmp_path, monkeypatch, capsys):
+    cover = tmp_path / "cover.jpg"
+    photo_like(size=(640, 480)).save(cover, quality=90, progressive=True)
+
+    def stop_at_prompt(prompt=""):
+        assert "Note: This JPEG is progressive" in capsys.readouterr().out
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(getpass, "getpass", stop_at_prompt)
+    with pytest.raises(KeyboardInterrupt):
+        main(["embed", str(cover), "-o", str(tmp_path / "out.jpg"), "-m", "hello"])
+
+
 def test_missing_file(tmp_path, capsys):
     assert main(["capacity", str(tmp_path / "nope.png")]) == 1
     error = capsys.readouterr().err

@@ -58,20 +58,26 @@ def _check_output(path: Path, force: bool) -> None:
         raise StegoError(f"{path} already exists. Choose another name, or add --force to replace it.")
 
 
+def _print_warnings(carrier) -> None:
+    for warning in carrier.warnings:
+        print(f"Note: {warning}")
+
+
 def _capacity(args: argparse.Namespace) -> int:
     carrier = open_carrier(args.image)
     print(f"{args.image}: {carrier.kind} image with {carrier.slot_count:,} usable values.")
     print(f"It can safely hide a message of up to {core.safe_capacity(carrier):,} bytes.")
     print("Text usually compresses, so somewhat longer text often fits too.")
+    _print_warnings(carrier)
     return 0
 
 
 def _embed(args: argparse.Namespace) -> int:
     output = Path(args.output)
     carrier = open_carrier(args.cover)
-    if output.suffix.lower() != carrier.extension:
+    if output.suffix.lower() not in carrier.extensions:
         raise StegoError(
-            f"Save the result as a {carrier.extension} file. "
+            f"Save the result as a {carrier.extensions[0]} file. "
             "Any other format would destroy the hidden message."
         )
     _check_output(output, args.force)
@@ -82,6 +88,7 @@ def _embed(args: argparse.Namespace) -> int:
     if not message:
         raise StegoError("The message is empty.")
     core.check_fits(carrier, message)  # before asking for the passphrase
+    _print_warnings(carrier)  # also before, so there's a chance to pick another image
 
     result = core.hide(carrier, message, _ask_passphrase(confirm=True))
     carrier.save(output)

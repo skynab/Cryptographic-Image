@@ -180,9 +180,9 @@ def test_png_with_a_transparent_color_is_refused(tmp_path):
         open_carrier(cover)
 
 
-def test_jpeg_is_refused_for_now(tmp_path):
-    with pytest.raises(UnsupportedImageError, match="JPEG"):
-        open_carrier(save(photo_like(), tmp_path, name="cover.jpg"))
+def test_other_image_formats_are_refused(tmp_path):
+    with pytest.raises(UnsupportedImageError, match="GIF images aren't supported"):
+        open_carrier(save(photo_like(), tmp_path, name="cover.gif"))
 
 
 def test_non_image_file_is_refused(tmp_path):
