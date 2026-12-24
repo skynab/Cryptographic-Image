@@ -114,10 +114,10 @@ def _embed(args: argparse.Namespace) -> int:
 
     result = core.hide(carrier, message, _ask_passphrase(confirm=True))
     carrier.save(output)
-    share = result.values_changed / carrier.usable_count
+    share = result.values_changed / carrier.spot_count
     print(
-        f"Hid {len(message):,} bytes in {output}, changing {result.values_changed:,} "
-        f"of {carrier.usable_count:,} values ({share:.4%})."
+        f"Hid {len(message):,} bytes in {output} by changing {result.values_changed:,} "
+        f"of its {carrier.spot_count:,} values by one ({share:.4%})."
     )
     print(_AFTER_EMBEDDING)
     return 0

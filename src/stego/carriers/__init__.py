@@ -1,14 +1,12 @@
 """Image formats a message can be hidden in.
 
-A carrier numbers the spots in an image that carry hidden bits (0..slot_count-1). It reads the
-lowest bit of chosen spots, changes chosen spots so their lowest bits match given bits, and saves
-the result. Which spots get used, in what order and how the bits are coded is decided elsewhere
-(``stego.core``), so every carrier works the same way from the outside.
+A carrier numbers the spots in an image that can carry hidden bits (0..spot_count-1): every
+value that may change by one. It reports each spot's lowest bit and what changing it would cost,
+changes chosen spots by one, and saves the result. Which spots change, and how the bits are coded,
+is decided elsewhere (``stego.core``), so every carrier works the same way from the outside.
 
-The spots are only the values in busy, textured parts of the image, where changes are hardest to
-notice. Each carrier picks them by a rule that embedding can't affect, so the receiver finds
-exactly the same spots after the changes. ``usable_count`` is the number of values that could in
-principle carry data, busy or not; the safe size limit is based on it.
+``usable_count`` is the measure the safe size limit is based on. ``legacy_spots`` gives the spots
+hiding layout 1 used, so images made with it can still be read (``stego.legacy``).
 """
 
 from __future__ import annotations
@@ -34,12 +32,22 @@ class Carrier(Protocol):
     def usable_count(self) -> int: ...
 
     @property
-    def slot_count(self) -> int: ...
+    def spot_count(self) -> int: ...
 
-    def read_bits(self, spots: np.ndarray) -> np.ndarray: ...
+    def lsbs(self) -> np.ndarray:
+        """Every spot's lowest bit, as uint8 (0 or 1)."""
+        ...
 
-    def write_bits(self, spots: np.ndarray, bits: np.ndarray, rng: np.random.Generator) -> int:
-        """Make the lowest bit at each spot equal the matching bit; return how many values changed."""
+    def costs(self) -> np.ndarray:
+        """What changing each spot by one would cost (float32, higher is more noticeable)."""
+        ...
+
+    def change(self, spots: np.ndarray, rng: np.random.Generator) -> int:
+        """Change each of the given (different) spots by one, which flips its lowest bit."""
+        ...
+
+    def legacy_spots(self) -> np.ndarray:
+        """The spots hiding layout 1 used, in its order, as spot numbers."""
         ...
 
     def save(self, path: str | PathLike) -> None: ...

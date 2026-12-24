@@ -2,21 +2,15 @@
 
 A JPEG stores each 8x8 block of each color channel as 64 rounded-off frequency values. Value 0
 of each block (DC) is the block's average brightness; the other 63 (AC) are finer detail, and
-most of them are rounded to zero. The usable values are the AC values that are not zero.
+most of them are rounded to zero.
 
-Only the busiest blocks carry data: a block's busyness is how many non-zero AC values it has, and
-the busiest blocks that together hold half of all usable values are chosen. Embedding never turns
-a zero into a non-zero or back, so every block's busyness, and with it the choice, is the same for
-the receiver. The spots are the non-zero AC values of the chosen blocks.
-
-To store a bit, a value whose lowest bit is already right stays as it is. Otherwise it moves one
-step toward zero, the direction stronger compression pushes values, as the F5 method does. The
-exception is a value of +1 or -1, which moves to +2 or -2 instead: becoming 0 would remove it from
-the receiver's list of spots and shift every later bit.
+Every AC value is a spot, zero or not. Each one's cost comes from UERD (``stego.costs``): its
+quantization step divided by how busy its block and the blocks around it are. So changes go to
+busy blocks, and mostly to their lower frequencies, where a change of one is smallest in the
+picture. A value that has to change moves up or down by one, chosen at random.
 
 What is never touched:
 - DC values, because changing them makes whole blocks lighter or darker;
-- zero values, because turning zeros into non-zeros is the most detectable change in a JPEG;
 - the quantization tables (the file's compression level).
 
 The image is never decoded and re-compressed: the coefficients are written back exactly, so the
@@ -33,12 +27,14 @@ import jpeglib
 import numpy as np
 from PIL import Image
 
+from stego.costs import uerd
 from stego.errors import UnsupportedImageError
 from stego.fileio import scratch_file, write_atomically
 
 _SOI, _SOS, _DHT, _DRI = 0xD8, 0xDA, 0xC4, 0xDD
 _STANDALONE = {0x01, *range(0xD0, 0xD8)}  # markers without a length field
 _METADATA = {*range(0xE0, 0xF0), 0xFE}  # APP0-APP15 and COM
+_LARGEST_AC = 1023  # the most an 8-bit baseline JPEG's AC values can hold
 
 _PROGRESSIVE_NOTE = (
     "This JPEG is progressive. The result will be a standard (baseline) JPEG: the picture is "
@@ -77,33 +73,45 @@ class JpegCarrier:
         self._jpeg = jpeglib.read_dct(str(path))
         self._channels = [c for c in (self._jpeg.Y, self._jpeg.Cb, self._jpeg.Cr) if c is not None]
         # All channels' coefficients in one array, 64 per block, DC first in each block.
+        # Spot k is AC value k % 63 + 1 of block k // 63.
         self._coefficients = np.concatenate([c.reshape(-1) for c in self._channels]).astype(np.int16)
-        nonzero_ac = self._coefficients.reshape(-1, 64)[:, 1:] != 0
-        busyness = nonzero_ac.sum(axis=1)
-        self._usable_count = int(busyness.sum())
-        chosen = busyness >= _busy_threshold(busyness)
-        block, k = np.nonzero(nonzero_ac & chosen[:, None])
-        self._spots = block * 64 + 1 + k
+        self._usable_count = int(np.count_nonzero(self._blocks()[:, 1:]))
 
     @property
     def usable_count(self) -> int:
+        """The number of non-zero AC values, the usual measure of how much a JPEG can hide."""
         return self._usable_count
 
     @property
-    def slot_count(self) -> int:
-        return len(self._spots)
+    def spot_count(self) -> int:
+        return len(self._blocks()) * 63
 
-    def read_bits(self, spots: np.ndarray) -> np.ndarray:
-        return self._coefficients[self._spots[spots]] & 1
+    def lsbs(self) -> np.ndarray:
+        return (self._blocks()[:, 1:] & 1).astype(np.uint8).reshape(-1)
 
-    def write_bits(self, spots: np.ndarray, bits: np.ndarray, rng: np.random.Generator) -> int:
-        where = self._spots[spots]
+    def costs(self) -> np.ndarray:
+        tables = [self._jpeg.qt[number] for number in self._jpeg.quant_tbl_no]
+        return np.concatenate([uerd(c, table) for c, table in zip(self._channels, tables)]).reshape(-1)
+
+    def change(self, spots: np.ndarray, rng: np.random.Generator) -> int:
+        where = _coefficient_index(spots)
         values = self._coefficients[where]
-        wrong = (values & 1) != bits
-        # One step toward zero, except +-1, which steps away from zero to stay non-zero.
-        step = np.where(np.abs(values) == 1, np.sign(values), -np.sign(values)).astype(np.int16)
-        self._coefficients[where[wrong]] = values[wrong] + step[wrong]
-        return int(wrong.sum())
+        step = rng.choice(np.array([-1, 1], dtype=np.int16), size=values.size)
+        step[values >= _LARGEST_AC] = -1
+        step[values <= -_LARGEST_AC] = 1
+        self._coefficients[where] = values + step
+        return len(spots)
+
+    def legacy_spots(self) -> np.ndarray:
+        """The spots hiding layout 1 used: the non-zero AC values of the busiest blocks."""
+        nonzero_ac = self._blocks()[:, 1:] != 0
+        busyness = nonzero_ac.sum(axis=1)
+        chosen = busyness >= _busy_threshold(busyness)
+        block, k = np.nonzero(nonzero_ac & chosen[:, None])
+        return block * 63 + k
+
+    def _blocks(self) -> np.ndarray:
+        return self._coefficients.reshape(-1, 64)
 
     def save(self, path: str | PathLike) -> None:
         offset = 0
@@ -120,6 +128,11 @@ class JpegCarrier:
                 self._jpeg.write_dct(str(scratch), flags=["+OPTIMIZE_CODING"])
                 written = scratch.read_bytes()
         write_atomically(path, _with_metadata_from(self._original, written))
+
+
+def _coefficient_index(spots: np.ndarray) -> np.ndarray:
+    block, k = np.divmod(spots, 63)
+    return block * 64 + 1 + k
 
 
 def _busy_threshold(busyness: np.ndarray) -> int:

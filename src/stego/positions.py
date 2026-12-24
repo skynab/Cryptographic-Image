@@ -1,10 +1,10 @@
-"""Choosing which spots in an image carry the hidden bits, and converting bytes to bits.
+"""Putting an image's spots in a passphrase-dependent order, and converting bytes to bits.
 
-Each image format (PNG pixels, JPEG coefficients) numbers its usable spots 0..n-1. The
-passphrase's position key then decides the order they are used in: bit 0 of the packed message
-goes to spot ``shuffle.take(0, 1)``, bit 1 to the next, and so on. Without the key the order
-looks random, so the changes are scattered thinly over the whole image and nobody can tell
-which spots to read.
+Each image format (PNG pixels, JPEG coefficients) numbers its spots 0..n-1. The passphrase's
+position key then decides how they are grouped. Hiding layout 2 gives every spot a scattered
+position (``scatter``) and groups spots by position, so each hidden bit draws on spots from all
+over the image. Layout 1 used the spots in shuffled order (``take``). Without the key the order
+looks random, so nobody can tell which spots go together.
 """
 
 from __future__ import annotations
@@ -48,6 +48,22 @@ class KeyedShuffle:
 
     def __len__(self) -> int:
         return self.n
+
+    @property
+    def range_size(self) -> int:
+        """The size of the range ``scatter`` maps into: the next even power of two at or above n."""
+        return 1 << (2 * self._half_bits)
+
+    def scatter(self, spots: np.ndarray) -> np.ndarray:
+        """A position in 0..range_size-1 for each spot number, all different, as an int64 array.
+
+        One pass of the Feistel network without cycle walking, so it costs the same for any spot
+        and a caller can look up just the spots it cares about. Some positions are left empty.
+        """
+        spots = np.asarray(spots, dtype=np.int64)
+        if spots.size and (spots.min() < 0 or spots.max() >= self.n):
+            raise IndexError(f"Spot numbers must be in 0..{self.n - 1}.")
+        return self._permute(spots)
 
     def take(self, start: int, stop: int) -> np.ndarray:
         """Spot numbers for shuffled positions ``start`` to ``stop - 1``, as an int64 array."""

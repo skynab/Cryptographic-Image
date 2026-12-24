@@ -10,6 +10,8 @@ from images import natural_like
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import evaluate  # noqa: E402
+from stego import core  # noqa: E402
+from stego.carriers import open_carrier  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -54,3 +56,14 @@ def test_report_runs(tmp_path, capsys):
     evaluate.evaluate(cover, tmp_path, np.random.default_rng(0))
     report = capsys.readouterr().out
     assert "this tool" in report and "control: LSB overwrite" in report
+
+
+@pytest.mark.parametrize("suffix", [".png", ".jpg"])
+def test_layout_1_comparison_makes_images_the_tool_still_reads(suffix, tmp_path):
+    """Also tests reading layout 1 on more images than the two saved samples."""
+    cover = tmp_path / f"cover{suffix}"
+    natural_like(size=(400, 300), seed=5).save(cover, **({"quality": 85} if suffix == ".jpg" else {}))
+    out = tmp_path / f"out{suffix}"
+    message = b"made the old way"
+    evaluate.hide_with_layout_1(cover, out, message, np.random.default_rng(0))
+    assert core.reveal(open_carrier(out), evaluate.PASSPHRASE, params=evaluate.FAST_KDF) == message

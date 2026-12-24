@@ -10,6 +10,7 @@ reports the number of changed values, image quality (PSNR, SSIM) and classic det
 
 - the original image (the baseline every score should be compared with);
 - this tool's result;
+- this tool as of step 7 (hiding layout 1: Hamming codes over busy spots), for comparison;
 - cruder hiding methods of the same size, as controls. If a detector can't tell a crude control
   from the original either, its silence about this tool means little.
 
@@ -42,11 +43,14 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from stego import core  # noqa: E402
+from stego import core, legacy, matrix  # noqa: E402
 from stego.carriers import open_carrier  # noqa: E402
-from stego.crypto import KdfParams, packed_size  # noqa: E402
+from stego.carriers.jpeg import _coefficient_index  # noqa: E402
+from stego.crypto import KdfParams, derive_position_key, pack, packed_size  # noqa: E402
+from stego.positions import KeyedShuffle, bytes_to_bits  # noqa: E402
 
 FAST_KDF = KdfParams(time_cost=1, memory_cost_kib=1024, parallelism=1)  # cost doesn't affect results
+PASSPHRASE = "evaluation passphrase"
 
 
 # --- Quality ---------------------------------------------------------------------------------
@@ -144,9 +148,38 @@ def calibration(path: Path, scratch: Path) -> float:
 
 def hide_with_tool(cover: Path, out: Path, message: bytes) -> int:
     carrier = open_carrier(cover)
-    result = core.hide(carrier, message, "evaluation passphrase", params=FAST_KDF)
+    result = core.hide(carrier, message, PASSPHRASE, params=FAST_KDF)
     carrier.save(out)
     return result.values_changed
+
+
+def hide_with_layout_1(cover: Path, out: Path, message: bytes, rng) -> int:
+    """This tool as of step 7: Hamming codes over the busy spots (see ``stego.legacy``).
+
+    Only reading is kept in the tool itself; this rebuilds the writing side for comparison. Its
+    results decode with ``core.reveal``, which tests/test_evaluate.py checks.
+    """
+    carrier = open_carrier(cover)
+    packed = pack(message, PASSPHRASE, params=FAST_KDF)
+    spots = carrier.legacy_spots()
+    shuffle = KeyedShuffle(derive_position_key(PASSPHRASE, FAST_KDF), len(spots))
+    layout, lsbs, changes = legacy.Layout(len(spots)), carrier.lsbs(), []
+    for part in (packed[: legacy.PREFIX_SIZE], packed[legacy.PREFIX_SIZE :]):
+        bits = bytes_to_bits(part)
+        region = layout.next_region(len(bits))
+        groups = spots[shuffle.take(region.start, region.stop)].reshape(-1, matrix.group_size(region.p))
+        group, position = matrix.changes(lsbs[groups], bits, region.p)
+        changes.append(groups[group, position])
+    where = np.concatenate(changes)
+    if carrier.kind == "JPEG":  # one step toward zero, except +-1, which steps away
+        index = _coefficient_index(where)
+        values = carrier._coefficients[index]
+        step = np.where(np.abs(values) == 1, np.sign(values), -np.sign(values))
+        carrier._coefficients[index] = values + step
+    else:  # +-1 in a random direction, the same as now
+        carrier.change(where, rng)
+    carrier.save(out)
+    return len(where)
 
 
 def png_crude(cover: Path, out: Path, bits: int, rng, *, overwrite: bool) -> int:
@@ -210,7 +243,10 @@ def evaluate(cover: Path, scratch_dir: Path, rng) -> None:
         message = rng.bytes(size)
         bits = 8 * packed_size(message)
         print(f"  {size:,}-byte message ({100 * size / capacity:.0f}% of the limit)")
-        methods = [("this tool", lambda out: hide_with_tool(cover, out, message))]
+        methods = [
+            ("this tool", lambda out: hide_with_tool(cover, out, message)),
+            ("layout 1 (step 7)", lambda out: hide_with_layout_1(cover, out, message, rng)),
+        ]
         if is_jpeg:
             methods.append(("control: plain, anywhere (step 5)", lambda out: jpeg_crude(cover, out, bits, rng)))
         else:

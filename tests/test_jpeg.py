@@ -76,7 +76,7 @@ def test_round_trip(kind, tmp_path, fast_kdf):
 # --- What changes ----------------------------------------------------------------------------
 
 
-def test_only_nonzero_ac_values_change_and_only_by_one_step(tmp_path, fast_kdf):
+def test_only_ac_values_change_and_only_by_one(tmp_path, fast_kdf):
     cover = save_jpeg(photo(), tmp_path)
     out, result = hide_to_file(cover, tmp_path, os.urandom(120), fast_kdf)
     before, qt_before = coefficients(cover)
@@ -86,14 +86,8 @@ def test_only_nonzero_ac_values_change_and_only_by_one_step(tmp_path, fast_kdf):
     changed = np.flatnonzero(after != before)
     assert len(changed) == result.values_changed > 0
     assert np.all(changed % 64 != 0), "a DC value changed"
-    old, new = before[changed], after[changed]
-    assert np.all(old != 0), "a zero became non-zero"
-    assert np.all(new != 0), "a non-zero became zero"
-    assert np.all(np.sign(new) == np.sign(old))
-    ones = np.abs(old) == 1
-    assert np.all(np.abs(new[ones]) == 2)
-    assert np.all(np.abs(new[~ones]) == np.abs(old[~ones]) - 1)
-    # Matrix embedding: each change carries several bits (plain embedding manages about 2).
+    assert np.all(np.abs(after[changed] - before[changed]) == 1)
+    # The trellis code: each change carries several bits (plain embedding manages about 2).
     assert 8 * result.hidden_bytes / result.values_changed > 4
 
 
@@ -106,20 +100,18 @@ def test_only_busy_blocks_change(tmp_path, fast_kdf):
     assert cols.min() >= 320 - 2, "a block in the quiet half changed"
 
 
-def test_receiver_finds_the_same_spots_after_embedding(tmp_path, fast_kdf):
-    cover = save_jpeg(photo(), tmp_path)
-    out, _ = hide_to_file(cover, tmp_path, os.urandom(150), fast_kdf)
-    np.testing.assert_array_equal(open_carrier(out)._spots, open_carrier(cover)._spots)
-
-
-def test_spots_are_the_busiest_blocks_holding_half_the_usable_values(tmp_path):
+def test_layout_1_spots_are_the_busiest_blocks_holding_half_the_usable_values(tmp_path):
+    """The rule images made with layout 1 are still read with."""
     cover = save_jpeg(photo(), tmp_path)
     blocks = coefficients(cover)[0].reshape(-1, 64)
     busyness = np.count_nonzero(blocks[:, 1:], axis=1)
     carrier = open_carrier(cover)
-    chosen = np.unique(carrier._spots // 64)
+    spots = carrier.legacy_spots()
+    block, k = np.divmod(spots, 63)
+    assert np.all(blocks[block, k + 1] != 0), "a zero value is used"
+    chosen = np.unique(block)
     assert busyness[chosen].min() >= busyness[np.setdiff1d(np.arange(len(blocks)), chosen)].max()
-    assert 0.5 <= carrier.slot_count / carrier.usable_count < 0.65
+    assert 0.5 <= len(spots) / carrier.usable_count < 0.65
 
 
 def test_the_picture_barely_changes(tmp_path, fast_kdf):

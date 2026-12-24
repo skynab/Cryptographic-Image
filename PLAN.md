@@ -22,9 +22,10 @@ If anyone ever has both the original and the modified image, subtracting one
 from the other shows exactly where the message is. So:
 
 - Decoding needs only the modified image and a passphrase both people know.
-- The passphrase also decides **which** spots in the image carry data, through a
-  keyed shuffle. Without it there is no way to know where to look, and the
-  changes are spread thinly over the whole image instead of bunched together.
+- The passphrase also decides how the image's values are grouped to carry each
+  bit, through a keyed shuffle. Without it there is no way to know how to read
+  them, and every bit draws on values from all over the image, so the changes
+  are spread thinly instead of bunched together.
 - Usage advice: use a fresh photo of your own that isn't online (a reverse image
   search could find the original), and delete the original after embedding.
 
@@ -51,9 +52,9 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
 - **Encryption:** ChaCha20-Poly1305, which detects tampering and wrong keys. One
   Argon2id run over (passphrase, salt) gives separate single-use header and
   payload keys, so a fixed nonce is safe and no nonce is stored.
-- **Which spots to use:** a separate position key, derived from the passphrase
-  with a fixed salt, drives the shuffle. That lets the decoder find the salt
-  before it knows the encryption key.
+- **How spots are grouped:** a separate position key, derived from the
+  passphrase with a fixed salt, drives the shuffle. That lets the decoder find
+  the salt before it knows the encryption key.
 - **Errors:** wrong passphrase, no message and random data all give the same
   error. Only someone with the right passphrase can see "incomplete" or
   "damaged".
@@ -180,11 +181,56 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
     Left as they are on purpose: file timestamps (a new file normally has a new
     date), and the PNG compression stream itself, which differs from the
     original encoder's.
-- [ ] **8. Optional extras.** Simple GUI; public-key mode (encrypt to the
+- [x] **8a. Smarter change costs.** Syndrome-trellis codes (the method used by
+  current research tools) in place of Hamming codes, weighing each spot's cost
+  individually instead of just "busy or not". Done:
+  - `src/stego/costs.py`: what a change of one would cost at each spot. HILL for
+    PNG (a high-pass filter: noisy texture is cheap, smooth areas expensive) and
+    UERD for JPEG (a coefficient's quantization step divided by the energy of its
+    block and the blocks around it). Only the sender computes costs, so they can
+    be improved later without making existing images unreadable.
+  - `src/stego/stc.py`: syndrome-trellis codes (each block influences 7 hidden
+    bits, 32 column values, independent segments of up to 256 bits). Of all the
+    ways to hide the bits, the Viterbi algorithm finds the one whose changes cost
+    least in total. A test checks this by trying every possibility on small cases.
+  - Every value is now a spot: every visible color value of a PNG, and every AC
+    value of a JPEG, zeros included (cost-based JPEG methods such as UERD change
+    zeros too, in busy blocks). Changes are ±1 in a random direction. The step-6
+    rules (checkerboard, busiest blocks) are gone; the costs do their job more
+    finely.
+  - Hiding layout 2 (`src/stego/core.py`): each spot gets a keyed position. The
+    first eighth of the range holds the salt and header, the rest the payload,
+    cut into one block of positions per hidden bit. The sender only examines the
+    cheapest spots it needs, plus those whose lowest bit is 1.
+  - **Old images are still read:** when layout 2 finds nothing, layout 1 is tried
+    (`src/stego/legacy.py`). The step-7 samples still decode, and new samples
+    (`tests/data/sample_v2.*`) pin layout 2. `tools/evaluate.py` can still write
+    layout 1, for comparison.
+  - Capacity is unchanged (2% of usable values). Short messages need more changes
+    than before (108 instead of 58 for 47 bytes in a 12 MP photo), messages near
+    the limit about as many. But the changes sit in the busiest texture and, in
+    JPEGs, mostly at low frequencies, where a change of one is smallest.
+  - Results at the limit: average shift from the original's score over 3–11 runs,
+    with the run-to-run spread in brackets:
+
+    | Image | Detector | Layout 2 (now) | Layout 1 (step 7) | Plain (steps 4/5) |
+    |---|---|---|---|---|
+    | 12 MP JPEG q90 | calibration (pts) | +0.05 (±0.15) | +0.41 (±0.10) | +1.24 (±0.21) |
+    | 1600×1200 JPEG q75 | calibration (pts) | −0.03 (±0.16) | +0.39 (±0.13) | +1.41 (±0.32) |
+    | Full-HD PNG | HCF (%) | +0.01 (±0.06) | +0.04 (±0.08) | +0.62 (±0.13) |
+
+    In JPEGs the calibration shift drops from clearly measurable to within
+    run-to-run noise. In PNGs both layouts were already within noise, and SPA
+    stays within 0.03 points of the original's score for both. PSNR at the limit
+    improves a little for JPEGs (67 instead of 66 dB, 65 instead of 64 dB).
+  - The bigger gain should be against modern machine-learning detectors, which
+    these cost functions were designed against and which this project can't run.
+    The safe limit stays at 2%.
+  - Speed: embedding a short message in a 12 MP JPEG or full-HD PNG takes about
+    2–3 s (7–8 s at the limit), up from about 0.5 s. Extracting takes under 1 s.
+- [ ] **8. Other optional extras.** Simple GUI; public-key mode (encrypt to the
   recipient's key, so no shared passphrase); error correction so messages can
-  survive mild re-compression; syndrome-trellis codes (the method used by
-  current research tools) in place of Hamming codes, which can weigh each
-  spot's cost individually instead of just "busy or not".
+  survive mild re-compression.
 
 ## Commands
 

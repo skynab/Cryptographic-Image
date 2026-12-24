@@ -61,27 +61,30 @@ def test_values_change_by_at_most_one_and_only_where_needed(tmp_path, fast_kdf):
     diff = after - before
     assert np.abs(diff).max() == 1
     assert np.count_nonzero(diff) == result.values_changed
-    # Matrix embedding: each change carries several bits (plain embedding manages about 2).
+    # The trellis code: each change carries several bits (plain embedding manages about 2).
     assert 8 * result.hidden_bytes / result.values_changed > 4
 
 
-def test_only_busy_white_squares_change(tmp_path, fast_kdf):
+def test_changes_stay_out_of_quiet_areas(tmp_path, fast_kdf):
     cover = save(quiet_left_busy_right(), tmp_path)
     out, _ = hide_to_file(cover, tmp_path, os.urandom(150), fast_kdf)
     _, before = pixels(cover)
     _, after = pixels(out)
 
-    rows, cols = np.nonzero(np.any(after != before, axis=2))
-    assert len(rows) > 0
-    assert np.all((rows + cols) % 2 == 0), "a black square changed"
-    width = before.shape[1]
-    assert cols.min() >= width // 2 - 1, "a pixel in the quiet half changed"
+    _, cols = np.nonzero(np.any(after != before, axis=2))
+    assert len(cols) > 0
+    # Costs are averaged over 15x15 pixels, so the quiet half's last 7 columns count as a bit busy.
+    assert cols.min() >= before.shape[1] // 2 - 7, "a pixel in the quiet half changed"
 
 
-def test_receiver_finds_the_same_spots_after_embedding(tmp_path, fast_kdf):
-    cover = save(photo_like(), tmp_path)
-    out, _ = hide_to_file(cover, tmp_path, os.urandom(150), fast_kdf)
-    np.testing.assert_array_equal(open_carrier(out)._used, open_carrier(cover)._used)
+def test_layout_1_spots_are_the_busy_white_squares(tmp_path):
+    """The rule images made with layout 1 are still read with."""
+    carrier = open_carrier(save(quiet_left_busy_right(), tmp_path))
+    pixel = carrier._visible_pixels[carrier.legacy_spots() // 3]
+    rows, cols = np.divmod(pixel, 320)
+    assert np.all((rows + cols) % 2 == 0), "a black square is used"
+    assert cols.min() >= 160 - 1, "a pixel in the quiet half is used"
+    assert 0.24 < len(np.unique(pixel)) / (320 * 240) <= 0.25 + 0.01
 
 
 def test_alpha_and_fully_transparent_pixels_are_untouched(tmp_path, fast_kdf):
@@ -132,27 +135,6 @@ def test_wrong_passphrase_finds_nothing(tmp_path, fast_kdf):
 def test_untouched_image_finds_nothing(tmp_path, fast_kdf):
     with pytest.raises(DecryptionError, match="No hidden message found"):
         core.reveal(open_carrier(save(photo_like(), tmp_path)), PASS, params=fast_kdf)
-
-
-def test_reveal_reads_only_the_spots_it_needs(tmp_path, fast_kdf, monkeypatch):
-    out, result = hide_to_file(save(photo_like(), tmp_path), tmp_path, MESSAGE, fast_kdf)
-
-    def spots_read(passphrase):
-        carrier = open_carrier(out)
-        sizes = []
-        original = carrier.read_bits
-        monkeypatch.setattr(carrier, "read_bits", lambda spots: sizes.append(len(spots)) or original(spots))
-        try:
-            core.reveal(carrier, passphrase, params=fast_kdf)
-        except DecryptionError:
-            pass
-        return sum(sizes)
-
-    layout = core._Layout(open_carrier(out).slot_count)
-    prefix = layout.next_region(8 * core.PREFIX_SIZE)
-    payload = layout.next_region(8 * (result.hidden_bytes - core.PREFIX_SIZE))
-    assert spots_read("wrong passphrase") == prefix.stop  # stops after the salt and header
-    assert spots_read(PASS) == payload.stop
 
 
 # --- Size limits -----------------------------------------------------------------------------

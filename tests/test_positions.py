@@ -18,6 +18,28 @@ def test_every_spot_is_used_exactly_once(n):
     np.testing.assert_array_equal(np.sort(spots), np.arange(n))
 
 
+@pytest.mark.parametrize("n", [1, 2, 5, 1000, 100_003])
+def test_scatter_gives_every_spot_its_own_position_in_range(n):
+    shuffle = KeyedShuffle(KEY, n)
+    positions = shuffle.scatter(np.arange(n))
+    assert n <= shuffle.range_size < 4 * max(n, 2)
+    assert positions.min() >= 0 and positions.max() < shuffle.range_size
+    assert len(np.unique(positions)) == n
+
+
+def test_scatter_is_pinned():
+    """Layout 2 places spots by these positions, so they are part of the file format."""
+    shuffle = KeyedShuffle(KEY, 1000)
+    assert shuffle.range_size == 1024
+    # The same as take(0, 8): none of these needed cycle walking.
+    assert shuffle.scatter(np.arange(8)).tolist() == [609, 753, 383, 474, 261, 481, 60, 100]
+
+
+def test_scatter_refuses_spots_out_of_range():
+    with pytest.raises(IndexError):
+        KeyedShuffle(KEY, 10).scatter(np.array([10]))
+
+
 def test_taking_in_pieces_matches_taking_all_at_once():
     """Extraction reads the header first and the rest later; both must see the same order."""
     shuffle = KeyedShuffle(KEY, 10_000)

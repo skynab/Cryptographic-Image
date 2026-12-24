@@ -1,15 +1,13 @@
-"""Hiding bits in the color values of a PNG ("LSB matching").
+"""Hiding bits in the color values of a PNG.
 
-Which values are spots: think of the image as a checkerboard. Only pixels on the "white" squares
-can carry data, and of those only the busier half: the ones whose four neighbors (all on "black"
-squares) differ most from each other. Black squares never change, so the receiver measures exactly
-the same busyness after embedding and finds the same spots. Every color value of a chosen pixel is
-a spot. Alpha values and fully transparent pixels are never touched.
+Every color value of every visible pixel is a spot. Alpha values and fully transparent pixels are
+never touched. Each value's cost comes from HILL (``stego.costs``): low in busy, noisy texture
+and high in smooth areas, so the trellis code puts the changes where they blend in.
 
-To store a bit, a value whose lowest bit is already right stays as it is; otherwise it moves up or
-down by one, chosen at random (always up from 0, down from 255). Moving by one in a random
-direction, rather than overwriting the lowest bit, matters: overwriting makes the counts of each
-value pair (2k, 2k+1) even out, a fingerprint that simple statistical tests pick up.
+A value that has to change moves up or down by one, chosen at random (always up from 0, down from
+255). Moving by one in a random direction, rather than overwriting the lowest bit, matters:
+overwriting makes the counts of each value pair (2k, 2k+1) even out, a fingerprint that simple
+statistical tests pick up.
 
 The result is the original file with only its image data replaced: every other chunk (color
 profile, gamma, text, timestamps, ...) is copied byte for byte, in the original order.
@@ -25,6 +23,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from stego.costs import hill
 from stego.errors import UnsupportedImageError
 from stego.fileio import write_atomically
 
@@ -63,34 +62,40 @@ class PngCarrier:
         self._array = np.array(image)  # (height, width) or (height, width, channels), uint8
         self._pixels = self._array.reshape(image.width * image.height, -1)  # view, one row per pixel
         self._colors = _COLOR_CHANNELS[image.mode]
-        grid = self._array.reshape(image.height, image.width, -1)
-        has_alpha = grid.shape[2] > self._colors
-        visible = grid[..., -1] > 0 if has_alpha else np.ones(grid.shape[:2], dtype=bool)
-        self._usable_count = int(visible.sum()) * self._colors
-        self._used = _busy_pixels(grid[..., : self._colors], visible)  # flat pixel indices
+        self._grid = self._array.reshape(image.height, image.width, -1)
+        has_alpha = self._grid.shape[2] > self._colors
+        self._visible = self._grid[..., -1] > 0 if has_alpha else np.ones(self._grid.shape[:2], dtype=bool)
+        self._visible_pixels = np.flatnonzero(self._visible)  # spot k is a color of pixel k // colors
 
     @property
     def usable_count(self) -> int:
-        return self._usable_count
+        return len(self._visible_pixels) * self._colors
 
     @property
-    def slot_count(self) -> int:
-        return len(self._used) * self._colors
+    def spot_count(self) -> int:
+        return len(self._visible_pixels) * self._colors
 
-    def read_bits(self, spots: np.ndarray) -> np.ndarray:
-        pixel, channel = self._locate(spots)
-        return self._pixels[pixel, channel] & 1
+    def lsbs(self) -> np.ndarray:
+        return (self._pixels[self._visible_pixels, : self._colors] & 1).reshape(-1)
 
-    def write_bits(self, spots: np.ndarray, bits: np.ndarray, rng: np.random.Generator) -> int:
+    def costs(self) -> np.ndarray:
+        per_channel = [hill(self._grid[..., c]).reshape(-1) for c in range(self._colors)]
+        return np.stack(per_channel, axis=1)[self._visible_pixels].reshape(-1)
+
+    def change(self, spots: np.ndarray, rng: np.random.Generator) -> int:
         pixel, channel = self._locate(spots)
         values = self._pixels[pixel, channel].astype(np.int16)
-        wrong = (values & 1) != bits
         step = rng.choice(np.array([-1, 1], dtype=np.int16), size=values.size)
         step[values == 0] = 1
         step[values == 255] = -1
-        values[wrong] += step[wrong]
-        self._pixels[pixel, channel] = values.astype(np.uint8)
-        return int(wrong.sum())
+        self._pixels[pixel, channel] = (values + step).astype(np.uint8)
+        return len(spots)
+
+    def legacy_spots(self) -> np.ndarray:
+        """The spots hiding layout 1 used, in its numbering (see ``_busy_pixels``)."""
+        used = _busy_pixels(self._grid[..., : self._colors], self._visible)
+        rank = np.searchsorted(self._visible_pixels, used)
+        return (rank[:, None] * self._colors + np.arange(self._colors)).reshape(-1)
 
     def save(self, path: str | PathLike) -> None:
         image = Image.fromarray(self._array)
@@ -101,11 +106,11 @@ class PngCarrier:
 
     def _locate(self, spots: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         pixel, channel = np.divmod(spots, self._colors)
-        return self._used[pixel], channel
+        return self._visible_pixels[pixel], channel
 
 
 def _busy_pixels(color: np.ndarray, visible: np.ndarray) -> np.ndarray:
-    """Flat indices of the pixels that carry data: the busier half of the visible "white squares".
+    """Flat indices of the pixels hiding layout 1 used: the busier half of the visible "white squares".
 
     ``color`` is (height, width, colors). A white square's busyness is the spread (largest minus
     smallest) of its four neighbors, summed over the colors. All four neighbors are black squares,

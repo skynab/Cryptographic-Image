@@ -31,7 +31,7 @@ from argon2.low_level import Type, hash_secret_raw
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 
-from stego.errors import DecryptionError, UnsupportedFormatError
+from stego.errors import DecryptionError, NotFoundError, UnsupportedFormatError
 
 FORMAT_VERSION = 1
 FLAG_COMPRESSED = 0x01
@@ -152,14 +152,14 @@ def unpack_from(
     secret = _passphrase_bytes(passphrase)
     prefix = read(SALT_SIZE + HEADER_SIZE)
     if len(prefix) < SALT_SIZE + HEADER_SIZE:
-        raise DecryptionError(_NOT_FOUND)
+        raise NotFoundError(_NOT_FOUND)
 
     salt, header = prefix[:SALT_SIZE], prefix[SALT_SIZE:]
     header_cipher, payload_cipher = _message_ciphers(secret, salt, params)
     try:
         version, flags, body_len = _HEADER.unpack(header_cipher.decrypt(_NONCE, header, None))
     except InvalidTag:
-        raise DecryptionError(_NOT_FOUND) from None
+        raise NotFoundError(_NOT_FOUND) from None
 
     # From here on the passphrase is known to be right.
     if version != FORMAT_VERSION or flags & ~FLAG_COMPRESSED:
