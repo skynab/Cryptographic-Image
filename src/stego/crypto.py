@@ -1,0 +1,169 @@
+"""Encryption, and the exact bytes that get hidden in an image.
+
+Layout of a packed message. Every byte looks random; nothing is stored in plaintext.
+
+    salt     16 bytes   random, new for every message
+    header   22 bytes   ChaCha20-Poly1305(header_key):  version(1) flags(1) length(4) + tag(16)
+    payload  n+16 bytes ChaCha20-Poly1305(payload_key): the message (zlib-compressed when
+                        that makes it smaller) + tag(16)
+
+Both keys come from one Argon2id run over (passphrase, salt). Because the salt is new every
+time, each key encrypts exactly one thing, so a fixed all-zero nonce is safe and no nonce has
+to be stored. The payload is authenticated together with the header, so the two can't be
+mixed and matched.
+
+A wrong passphrase, an image with no message, and random data all fail the same way, so
+someone without the passphrase can never confirm a message is there. Only after the header
+decrypts (which needs the right passphrase) do the errors get more specific.
+"""
+
+from __future__ import annotations
+
+import os
+import struct
+import unicodedata
+import zlib
+from dataclasses import dataclass
+
+from argon2.low_level import Type, hash_secret_raw
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+
+FORMAT_VERSION = 1
+FLAG_COMPRESSED = 0x01
+
+SALT_SIZE = 16
+KEY_SIZE = 32
+TAG_SIZE = 16
+_NONCE = bytes(12)
+_HEADER = struct.Struct(">BBI")  # version, flags, length of the (compressed) message
+HEADER_SIZE = _HEADER.size + TAG_SIZE
+OVERHEAD = SALT_SIZE + HEADER_SIZE + TAG_SIZE  # bytes added on top of the (compressed) message
+
+MAX_MESSAGE_SIZE = 64 * 1024 * 1024  # refuse to decompress beyond this (zip-bomb guard)
+
+# The position key has to be derived before the per-message salt has been read, so it uses a
+# fixed, tool-specific salt instead.
+_POSITION_SALT = b"cryptographic-image/positions/v1"
+
+_NOT_FOUND = "No hidden message found, or the passphrase is wrong."
+_INCOMPLETE = (
+    "Found a message for this passphrase, but it is incomplete. "
+    "The image may have been cropped, resized or re-saved."
+)
+_DAMAGED = (
+    "Found a message for this passphrase, but it is damaged. "
+    "The image may have been edited or re-saved."
+)
+
+
+class DecryptionError(Exception):
+    """No message could be recovered from the data."""
+
+
+class UnsupportedFormatError(Exception):
+    """The message was found but uses a format this version doesn't understand."""
+
+
+@dataclass(frozen=True)
+class KdfParams:
+    """Argon2id cost settings. The same values must be used to pack and to unpack.
+
+    The defaults follow the second recommended option in RFC 9106 (64 MiB, 3 passes, 4 lanes).
+    """
+
+    time_cost: int = 3
+    memory_cost_kib: int = 64 * 1024
+    parallelism: int = 4
+
+
+DEFAULT_KDF = KdfParams()
+
+
+def _passphrase_bytes(passphrase: str) -> bytes:
+    if not passphrase:
+        raise ValueError("The passphrase must not be empty.")
+    # NFC so that the same visible passphrase gives the same bytes on every system
+    # (e.g. "é" typed as one character or as "e" plus an accent).
+    return unicodedata.normalize("NFC", passphrase).encode("utf-8")
+
+
+def _argon2(secret: bytes, salt: bytes, length: int, params: KdfParams) -> bytes:
+    return hash_secret_raw(
+        secret,
+        salt,
+        time_cost=params.time_cost,
+        memory_cost=params.memory_cost_kib,
+        parallelism=params.parallelism,
+        hash_len=length,
+        type=Type.ID,
+    )
+
+
+def _message_ciphers(secret: bytes, salt: bytes, params: KdfParams):
+    material = _argon2(secret, salt, 2 * KEY_SIZE, params)
+    return ChaCha20Poly1305(material[:KEY_SIZE]), ChaCha20Poly1305(material[KEY_SIZE:])
+
+
+def derive_position_key(passphrase: str, params: KdfParams = DEFAULT_KDF) -> bytes:
+    """The 32-byte key that decides which spots in an image carry the hidden bytes."""
+    return _argon2(_passphrase_bytes(passphrase), _POSITION_SALT, KEY_SIZE, params)
+
+
+def pack(message: bytes, passphrase: str, *, params: KdfParams = DEFAULT_KDF) -> bytes:
+    """Encrypt ``message`` into the byte layout described at the top of this module."""
+    secret = _passphrase_bytes(passphrase)
+    if len(message) > MAX_MESSAGE_SIZE:
+        raise ValueError(f"Messages are limited to {MAX_MESSAGE_SIZE} bytes.")
+
+    body, flags = message, 0
+    compressed = zlib.compress(message, level=9)
+    if len(compressed) < len(message):
+        body, flags = compressed, FLAG_COMPRESSED
+
+    salt = os.urandom(SALT_SIZE)
+    header_cipher, payload_cipher = _message_ciphers(secret, salt, params)
+    header = header_cipher.encrypt(_NONCE, _HEADER.pack(FORMAT_VERSION, flags, len(body)), None)
+    payload = payload_cipher.encrypt(_NONCE, body, header)
+    return salt + header + payload
+
+
+def unpack(data: bytes, passphrase: str, *, params: KdfParams = DEFAULT_KDF) -> bytes:
+    """Recover the message from ``data``, which may continue past the end of the packed bytes.
+
+    Raises DecryptionError if nothing can be recovered.
+    """
+    secret = _passphrase_bytes(passphrase)
+    if len(data) < OVERHEAD:
+        raise DecryptionError(_NOT_FOUND)
+
+    salt = bytes(data[:SALT_SIZE])
+    header = bytes(data[SALT_SIZE : SALT_SIZE + HEADER_SIZE])
+    header_cipher, payload_cipher = _message_ciphers(secret, salt, params)
+    try:
+        version, flags, body_len = _HEADER.unpack(header_cipher.decrypt(_NONCE, header, None))
+    except InvalidTag:
+        raise DecryptionError(_NOT_FOUND) from None
+
+    # From here on the passphrase is known to be right.
+    if version != FORMAT_VERSION or flags & ~FLAG_COMPRESSED:
+        raise UnsupportedFormatError(
+            "Found a message for this passphrase, but it was made by a newer version of this tool."
+        )
+
+    start = SALT_SIZE + HEADER_SIZE
+    payload = bytes(data[start : start + body_len + TAG_SIZE])
+    if len(payload) < body_len + TAG_SIZE:
+        raise DecryptionError(_INCOMPLETE)
+    try:
+        body = payload_cipher.decrypt(_NONCE, payload, header)
+    except InvalidTag:
+        raise DecryptionError(_DAMAGED) from None
+
+    if not flags & FLAG_COMPRESSED:
+        return body
+    inflater = zlib.decompressobj()
+    message = inflater.decompress(body, MAX_MESSAGE_SIZE + 1)
+    if len(message) > MAX_MESSAGE_SIZE or not inflater.eof:
+        raise DecryptionError(_DAMAGED)
+    return message

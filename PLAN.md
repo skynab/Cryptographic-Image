@@ -36,17 +36,29 @@ the same error, so the tool never confirms a message exists.
 
 ## What gets embedded
 
+Implemented in `src/stego/crypto.py` (format version 1). 54 bytes of overhead on
+top of the message:
+
 ```
-[salt 16B][nonce 12B][encrypted header: payload length + tag][encrypted payload: zlib(message) + tag]
+salt     16 bytes    random, new for every message
+header   22 bytes    encrypted: version(1) flags(1) length(4) + tag(16)
+payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
 ```
 
-- **Key from passphrase:** Argon2id, slow on purpose so guessing passphrases is
-  expensive.
-- **Encryption:** ChaCha20-Poly1305 or AES-256-GCM. Both detect tampering and
-  wrong keys.
-- **Which spots to use:** a second key, also derived from the passphrase, drives
-  the shuffle. That lets the decoder find the salt before it knows the
-  encryption key.
+- **Keys from passphrase:** Argon2id (64 MiB, 3 passes, 4 lanes; about 55 ms
+  here), slow on purpose so guessing passphrases is expensive. Passphrases are
+  Unicode-normalized so the same text always gives the same key.
+- **Encryption:** ChaCha20-Poly1305, which detects tampering and wrong keys. One
+  Argon2id run over (passphrase, salt) gives separate single-use header and
+  payload keys, so a fixed nonce is safe and no nonce is stored.
+- **Which spots to use:** a separate position key, derived from the passphrase
+  with a fixed salt, drives the shuffle. That lets the decoder find the salt
+  before it knows the encryption key.
+- **Errors:** wrong passphrase, no message and random data all give the same
+  error. Only someone with the right passphrase can see "incomplete" or
+  "damaged".
+- **Compatibility:** a fixed test vector checks that format v1 messages keep
+  decoding.
 
 ## Build steps
 
@@ -54,8 +66,9 @@ the same error, so the tool never confirms a message exists.
   `argon2-cffi`, `Pillow`, `numpy`, `jpeglib`), package layout, pytest, this
   plan. Confirmed `jpeglib` reads and writes JPEG coefficients losslessly on
   Python 3.14 / Windows.
-- [ ] **2. Encryption and data format.** `pack(message, passphrase) -> bytes` and
-  `unpack`, fully testable without any images.
+- [x] **2. Encryption and data format.** `pack(message, passphrase) -> bytes` and
+  `unpack`, fully testable without any images. Also `derive_position_key` for
+  step 3.
 - [ ] **3. Picking the spots.** Repeatable shuffle of usable spots from the
   passphrase, plus helpers to convert between bits and bytes.
 - [ ] **4. PNG version (first working tool).** Pixel changes of ±1 at random
