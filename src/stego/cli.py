@@ -1,4 +1,4 @@
-"""Command-line interface: ``stego capacity | embed | extract``."""
+"""Command-line interface: ``stego capacity | embed | extract | keygen | pubkey``."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from stego import core, notes
+from stego import core, keys, notes
 from stego.carriers import open_carrier
 from stego.errors import StegoError
 
@@ -34,18 +34,38 @@ def build_parser() -> argparse.ArgumentParser:
         "out -m and -f, and type the message at the prompt instead.",
     )
     source.add_argument("-f", "--message-file", help="Read the message from this file.")
+    emb.add_argument(
+        "--to",
+        metavar="PUBLIC_KEY",
+        help="Hide the message for this public key (pub1..., or a file that contains it) "
+        "instead of with a passphrase. Only the key's owner can read it.",
+    )
     emb.add_argument("--force", action="store_true", help="Replace the output file if it exists.")
 
     ext = sub.add_parser("extract", help="Recover and decrypt a hidden message.")
     ext.add_argument("image", help="Image that holds the message.")
     ext.add_argument("-o", "--output", help="Write the message to this file instead of printing it.")
+    ext.add_argument(
+        "--key",
+        metavar="KEY_FILE",
+        help="Read a message hidden for your public key, with this private key file.",
+    )
     ext.add_argument("--force", action="store_true", help="Replace the output file if it exists.")
+
+    gen = sub.add_parser(
+        "keygen", help="Make a key pair, so others can hide messages for you without a shared passphrase."
+    )
+    gen.add_argument("-o", "--output", required=True, help="Where to save the private key.")
+    gen.add_argument("--force", action="store_true", help="Replace the file if it exists.")
+
+    pub = sub.add_parser("pubkey", help="Show the public key of a private key file.")
+    pub.add_argument("key", help="Private key file.")
 
     return parser
 
 
-def _ask_passphrase(*, confirm: bool) -> str:
-    passphrase = getpass.getpass("Passphrase: ")
+def _ask_passphrase(*, confirm: bool, prompt: str = "Passphrase: ") -> str:
+    passphrase = getpass.getpass(prompt)
     notes.check_passphrase(passphrase)
     if confirm:
         notes.check_passphrase(passphrase, getpass.getpass("Repeat passphrase: "))
@@ -79,7 +99,10 @@ def _print_warnings(carrier) -> None:
 def _capacity(args: argparse.Namespace) -> int:
     carrier = open_carrier(args.image)
     print(f"{args.image}: {carrier.kind} image with {carrier.usable_count:,} usable values.")
-    print(f"It can safely hide a message of up to {core.safe_capacity(carrier):,} bytes.")
+    print(
+        f"It can safely hide a message of up to {core.safe_capacity(carrier):,} bytes "
+        f"({core.safe_capacity(carrier, for_key=True):,} when hiding it for a public key)."
+    )
     print(notes.COMPRESSION_NOTE)
     _print_warnings(carrier)
     return 0
@@ -90,13 +113,17 @@ def _embed(args: argparse.Namespace) -> int:
     carrier = open_carrier(args.cover)
     notes.check_result_type(carrier, output)
     _check_output(output, args.force)
+    recipient = keys.read_public(args.to) if args.to else None
     message = _read_message(args)
     if not message:
         raise StegoError("The message is empty.")
-    core.check_fits(carrier, message)  # before asking for the passphrase
+    core.check_fits(carrier, message, for_key=recipient is not None)  # before asking for the passphrase
     _print_warnings(carrier)  # also before, so there's a chance to pick another image
 
-    result = core.hide(carrier, message, _ask_passphrase(confirm=True))
+    if recipient is not None:
+        result = core.hide_for(carrier, message, recipient)
+    else:
+        result = core.hide(carrier, message, _ask_passphrase(confirm=True))
     carrier.save(output)
     print(notes.hiding_summary(len(message), output, result, carrier))
     print(notes.AFTER_HIDING)
@@ -108,7 +135,12 @@ def _extract(args: argparse.Namespace) -> int:
     if output:
         _check_output(output, args.force)
     carrier = open_carrier(args.image)
-    message = core.reveal(carrier, _ask_passphrase(confirm=False))
+    if args.key:
+        keys.public_of(args.key)  # a damaged or wrong file is reported before the prompt
+        private_key = keys.load(args.key, _ask_passphrase(confirm=False, prompt="Key file passphrase: "))
+        message = core.reveal_with(carrier, private_key)
+    else:
+        message = core.reveal(carrier, _ask_passphrase(confirm=False))
 
     if output:
         output.write_bytes(message)
@@ -122,7 +154,32 @@ def _extract(args: argparse.Namespace) -> int:
     return 0
 
 
-_COMMANDS = {"capacity": _capacity, "embed": _embed, "extract": _extract}
+def _keygen(args: argparse.Namespace) -> int:
+    output = Path(args.output)
+    _check_output(output, args.force)
+    passphrase = _ask_passphrase(confirm=True, prompt="Passphrase for the new key file: ")
+    public = keys.create(output, passphrase)
+    print(
+        f"Saved your private key to {output}. Keep it, and its passphrase, secret: without both, "
+        "messages hidden for you can't be read."
+    )
+    print("Your public key. Give it to anyone who should be able to hide messages for you:")
+    print(public)
+    return 0
+
+
+def _pubkey(args: argparse.Namespace) -> int:
+    print(keys.public_of(args.key))
+    return 0
+
+
+_COMMANDS = {
+    "capacity": _capacity,
+    "embed": _embed,
+    "extract": _extract,
+    "keygen": _keygen,
+    "pubkey": _pubkey,
+}
 
 
 def main(argv: list[str] | None = None) -> int:

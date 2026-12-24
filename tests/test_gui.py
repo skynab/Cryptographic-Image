@@ -196,3 +196,75 @@ def test_window_stays_open_while_hiding(app, cover, tmp_path, monkeypatch):
     assert "Please wait" in status(page)
     finish(app)
     assert "Hid" in status(page)
+
+
+# --- Public-key mode -------------------------------------------------------------------------
+
+
+def make_keys(app, monkeypatch, path):
+    page = app.keys_page
+    page.passphrase.set(PASS)
+    page.repeat.set(PASS)
+    choose(monkeypatch, path)
+    page.make_button.invoke()
+    finish(app)
+    return page.public.get()
+
+
+def test_make_keys_hide_for_them_and_read(app, cover, tmp_path, monkeypatch):
+    key_file = tmp_path / "private.key"
+    public = make_keys(app, monkeypatch, key_file)
+    assert public.startswith("pub1") and key_file.exists()
+    assert "Saved your private key" in status(app.keys_page)
+    assert app.keys_page.passphrase.get() == ""
+
+    page = fill_hide_page(app, monkeypatch, cover, passphrase="", repeat="")
+    page.lock.set("key")
+    page._lock_changed()
+    page.recipient.set(public)
+    out = tmp_path / "out.png"
+    choose(monkeypatch, out)
+    page.hide_button.invoke()
+    finish(app)
+    assert "Only the owner of the private key" in status(page)
+
+    reader = app.read_page
+    reader.image.set(str(out))
+    reader.unlock.set("key")
+    reader._unlock_changed()
+    reader.key_file.set(str(key_file))
+    reader.passphrase.set(PASS)
+    reader.read_button.invoke()
+    finish(app)
+    assert reader.message.get("1.0", "end-1c") == MESSAGE
+
+
+def test_choosing_a_lock_shows_the_matching_fields(app):
+    page = app.hide_page
+    assert page.passphrase_labels[0].winfo_manager() == "grid"
+    page.lock.set("key")
+    page._lock_changed()
+    assert page.passphrase_labels[0].winfo_manager() == ""  # hidden
+    assert all(widget.winfo_manager() == "grid" for widget in page._key_widgets)
+
+
+def test_mistyped_public_key_is_reported(app, cover, monkeypatch):
+    page = fill_hide_page(app, monkeypatch, cover)
+    page.lock.set("key")
+    page._lock_changed()
+    page.recipient.set("pub1" + "a" * 58)
+    monkeypatch.setattr(gui.filedialog, "asksaveasfilename", lambda **_: pytest.fail("asked where to save"))
+    page.hide_button.invoke()
+    assert "mistyped or incomplete" in status(page)
+
+
+def test_public_key_of_a_key_file_can_be_shown_and_copied(app, tmp_path, monkeypatch):
+    key_file = tmp_path / "private.key"
+    public = make_keys(app, monkeypatch, key_file)
+    page = app.keys_page
+    page.public.set("")
+    choose(monkeypatch, key_file)
+    page.show_button.invoke()
+    assert page.public.get() == public
+    page.copy_button.invoke()
+    assert app.root.clipboard_get() == public

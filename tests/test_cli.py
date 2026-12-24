@@ -206,3 +206,67 @@ def test_missing_file(tmp_path, capsys):
     assert main(["capacity", str(tmp_path / "nope.png")]) == 1
     error = capsys.readouterr().err
     assert "nope.png" in error and "No such file" in error
+
+
+# --- Public-key mode -------------------------------------------------------------------------
+
+
+@pytest.fixture
+def key_file(tmp_path, type_passphrases, capsys):
+    path = tmp_path / "private.key"
+    type_passphrases(PASS, PASS)
+    assert main(["keygen", "-o", str(path)]) == 0
+    output = capsys.readouterr().out
+    public = next(line for line in output.splitlines() if line.startswith("pub1"))
+    return path, public
+
+
+def test_keygen_saves_a_key_and_shows_the_public_key(key_file, capsys):
+    path, public = key_file
+    assert path.exists()
+    assert main(["pubkey", str(path)]) == 0
+    assert capsys.readouterr().out.strip() == public
+
+
+def test_keygen_wont_overwrite_without_force(key_file, capsys):
+    path, _ = key_file
+    assert main(["keygen", "-o", str(path)]) == 1
+    assert "already exists" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("give", ["text", "file"])
+def test_embed_for_a_public_key_then_extract_with_the_key_file(
+    give, key_file, cover, tmp_path, type_passphrases, capsys
+):
+    path, public = key_file
+    to = public if give == "text" else str(path)  # the private key file holds the public key too
+    out = tmp_path / "out.png"
+    type_passphrases()  # hiding for a key asks for no passphrase
+    assert main(["embed", str(cover), "-o", str(out), "-m", "Meet at the café at 9.", "--to", to]) == 0
+    assert "Hid 23 bytes" in capsys.readouterr().out
+
+    type_passphrases(PASS)
+    assert main(["extract", str(out), "--key", str(path)]) == 0
+    assert capsys.readouterr().out == "Meet at the café at 9.\n"
+
+
+def test_extract_with_the_wrong_key_file_passphrase(key_file, cover, tmp_path, type_passphrases, capsys):
+    path, public = key_file
+    out = tmp_path / "out.png"
+    assert main(["embed", str(cover), "-o", str(out), "-m", "hello", "--to", public]) == 0
+    type_passphrases("wrong passphrase")
+    assert main(["extract", str(out), "--key", str(path)]) == 1
+    assert "passphrase for this key file is wrong" in capsys.readouterr().err
+
+
+def test_mistyped_public_key_is_reported_before_the_message_prompt(cover, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", io.StringIO("never read"))
+    bad = "pub1" + "a" * 58
+    assert main(["embed", str(cover), "-o", str(tmp_path / "out.png"), "--to", bad]) == 1
+    assert "mistyped or incomplete" in capsys.readouterr().err
+    assert sys.stdin.read() == "never read"
+
+
+def test_capacity_mentions_public_key_mode(cover, capsys):
+    assert main(["capacity", str(cover)]) == 0
+    assert "(155 when hiding it for a public key)" in capsys.readouterr().out

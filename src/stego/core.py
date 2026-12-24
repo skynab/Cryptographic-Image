@@ -19,6 +19,9 @@ bit has spots from all over the image to choose from. Each spot's column value (
 the 32 column values in turn, by its place in its block. Positions left over at the end of a
 region, and empty positions, carry nothing.
 
+Public-key mode (``hide_for``, ``reveal_with``) is the same, except that the position key comes
+from the recipient's public key and the first region holds the one-time key and header (54 bytes).
+
 Images made with layout 1 (before syndrome-trellis codes) are still read: ``stego.legacy``.
 """
 
@@ -31,22 +34,30 @@ import numpy as np
 
 from stego import legacy, stc
 from stego.carriers import Carrier
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
 from stego.crypto import (
     DEFAULT_KDF,
     HEADER_SIZE,
+    KEY_OVERHEAD,
+    KEY_SIZE,
     OVERHEAD,
     SALT_SIZE,
     KdfParams,
     derive_position_key,
+    key_position_key,
     pack,
+    pack_for,
     packed_size,
     unpack_from,
+    unpack_with,
 )
 from stego.errors import CapacityError, NotFoundError
 from stego.positions import KeyedShuffle, bits_to_bytes, bytes_to_bits
 
 PREFIX_SIZE = SALT_SIZE + HEADER_SIZE  # the part read before the payload's size is known
 PREFIX_BITS = 8 * PREFIX_SIZE
+KEY_PREFIX_SIZE = KEY_SIZE + HEADER_SIZE  # the same in public-key mode
 HEADER_SHARE = 8  # the prefix gets the first 1/8 of the range
 SPOTS_PER_BIT = 4  # at least this many spots for each hidden bit, on average
 
@@ -62,23 +73,26 @@ class HideResult:
     values_changed: int  # spots whose value actually had to change
 
 
-def safe_capacity(carrier: Carrier) -> int:
-    """The largest message (after compression) that fits within the carrier's safe limit."""
+def safe_capacity(carrier: Carrier, *, for_key: bool = False) -> int:
+    """The largest message (after compression) that fits within the carrier's safe limit,
+    hidden with a passphrase, or for a public key if ``for_key`` (16 bytes less)."""
+    prefix, overhead = (KEY_PREFIX_SIZE, KEY_OVERHEAD) if for_key else (PREFIX_SIZE, OVERHEAD)
     by_safety = int(carrier.usable_count * carrier.safe_rate) // 8
     spots = carrier.spot_count
     prefix_spots = spots // HEADER_SHARE
-    if prefix_spots < SPOTS_PER_BIT * PREFIX_BITS:
+    if prefix_spots < SPOTS_PER_BIT * 8 * prefix:
         return 0
-    by_room = PREFIX_SIZE + (spots - prefix_spots) // SPOTS_PER_BIT // 8
-    return max(0, min(by_safety, by_room) - OVERHEAD)
+    by_room = prefix + (spots - prefix_spots) // SPOTS_PER_BIT // 8
+    return max(0, min(by_safety, by_room) - overhead)
 
 
-def check_fits(carrier: Carrier, message: bytes) -> None:
-    needed = packed_size(message) - OVERHEAD
-    if needed > safe_capacity(carrier):
+def check_fits(carrier: Carrier, message: bytes, *, for_key: bool = False) -> None:
+    needed = packed_size(message, for_key=for_key) - (KEY_OVERHEAD if for_key else OVERHEAD)
+    limit = safe_capacity(carrier, for_key=for_key)
+    if needed > limit:
         raise CapacityError(
             f"This message is too big for this image. After compression it needs {needed:,} bytes, "
-            f"but the image can safely hide {safe_capacity(carrier):,}. "
+            f"but the image can safely hide {limit:,}. "
             "Use a larger image or a shorter message."
         )
 
@@ -93,11 +107,25 @@ def hide(
 ) -> HideResult:
     check_fits(carrier, message)
     packed = pack(message, passphrase, params=params)
-    shuffle = _shuffle(derive_position_key(passphrase, params), carrier.spot_count)
+    return _hide(carrier, packed, derive_position_key(passphrase, params), PREFIX_SIZE, rng)
+
+
+def hide_for(
+    carrier: Carrier, message: bytes, recipient: bytes, *, rng: np.random.Generator | None = None
+) -> HideResult:
+    """Hide ``message`` for whoever holds the private key of the public key ``recipient``."""
+    check_fits(carrier, message, for_key=True)
+    packed = pack_for(message, recipient)
+    return _hide(carrier, packed, key_position_key(recipient), KEY_PREFIX_SIZE, rng)
+
+
+def _hide(carrier: Carrier, packed: bytes, position_key: bytes, prefix_size: int, rng) -> HideResult:
+    shuffle = _shuffle(position_key, carrier.spot_count)
     size = shuffle.range_size
-    regions = [prefix_region(size), payload_region(size, 8 * (len(packed) - PREFIX_SIZE))]
+    payload_bits = 8 * (len(packed) - prefix_size)
+    regions = [prefix_region(size, 8 * prefix_size), payload_region(size, payload_bits)]
     bits = bytes_to_bits(packed)
-    parts = [bits[:PREFIX_BITS], bits[PREFIX_BITS:]]
+    parts = [bits[: 8 * prefix_size], bits[8 * prefix_size :]]
 
     lsbs, costs = carrier.lsbs(), carrier.costs()
     try:
@@ -114,13 +142,21 @@ def hide(
 def reveal(carrier: Carrier, passphrase: str, *, params: KdfParams = DEFAULT_KDF) -> bytes:
     position_key = derive_position_key(passphrase, params)
     lsbs = carrier.lsbs()
-    reader = _Reader(lsbs, _shuffle(position_key, len(lsbs)))
+    reader = _Reader(lsbs, _shuffle(position_key, len(lsbs)), PREFIX_SIZE)
     try:
         return unpack_from(reader.read, passphrase, params=params)
     except NotFoundError:
         pass
     # Made with layout 1, made for another passphrase, or not hiding anything at all.
     return legacy.reveal(lsbs, carrier.legacy_spots(), position_key, passphrase, params)
+
+
+def reveal_with(carrier: Carrier, private_key: X25519PrivateKey) -> bytes:
+    """The message hidden for this private key's public key."""
+    public = private_key.public_key().public_bytes_raw()
+    lsbs = carrier.lsbs()
+    reader = _Reader(lsbs, _shuffle(key_position_key(public), len(lsbs)), KEY_PREFIX_SIZE)
+    return unpack_with(reader.read, private_key)
 
 
 @dataclass(frozen=True)
@@ -143,8 +179,8 @@ class Region:
         return cells
 
 
-def prefix_region(range_size: int) -> Region:
-    return Region(0, PREFIX_BITS, (range_size // HEADER_SHARE) // PREFIX_BITS)
+def prefix_region(range_size: int, bits: int = PREFIX_BITS) -> Region:
+    return Region(0, bits, (range_size // HEADER_SHARE) // bits)
 
 
 def payload_region(range_size: int, bits: int) -> Region:
@@ -212,15 +248,16 @@ def _parity(cells: np.ndarray, size: int) -> np.ndarray:
 class _Reader:
     """Reads the hidden bytes region by region: the prefix first, then the payload."""
 
-    def __init__(self, lsbs: np.ndarray, shuffle: KeyedShuffle):
+    def __init__(self, lsbs: np.ndarray, shuffle: KeyedShuffle, prefix_size: int):
         self._range_size = shuffle.range_size
         self._positions = shuffle.scatter(np.flatnonzero(lsbs))  # only spots holding a 1 count
+        self._prefix_size = prefix_size
         self._prefix_done = False
 
     def read(self, size: int) -> bytes:
         if not self._prefix_done:
-            assert size == PREFIX_SIZE
-            region = prefix_region(self._range_size)
+            assert size == self._prefix_size
+            region = prefix_region(self._range_size, 8 * size)
             self._prefix_done = True
         else:
             region = payload_region(self._range_size, 8 * size)

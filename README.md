@@ -16,13 +16,26 @@ stego extract out.jpg                             # asks for the passphrase, pri
 stego extract out.jpg -o message.txt              # or save it to a file
 ```
 
+Instead of agreeing on a passphrase, the person who should read the message can make
+a key pair and send you their public key (it starts with `pub1`):
+
+```powershell
+stego keygen -o my.key                            # they make keys; prints their public key
+stego embed photo.jpg -o out.jpg --to pub1...     # you hide a message only they can read
+stego extract out.jpg --key my.key                # they read it with their key file
+```
+
+The key file is locked with its own passphrase. Keep it, and that passphrase, safe:
+without both, messages hidden for the key can't be read by anyone.
+
 Typing the message at the prompt keeps it out of your shell's history. You can also
 use `-f message.txt` to read it from a file, or `-m "message"` for quick tests, but
 PowerShell saves every command you type, including the message.
 
 If you'd rather not use a terminal, `stego-gui` opens a small window that does the
-same: one page hides a message (choose the image, type the message and a passphrase,
-then choose where to save), the other reads one. It saves nothing but the files you
+same: one page hides a message (choose the image, type the message, lock it with a
+passphrase or someone's public key, then choose where to save), one reads a message,
+and one makes keys. It saves nothing but the files you
 choose, though Windows' own file dialogs remember recently used folders, as they do
 for every program.
 

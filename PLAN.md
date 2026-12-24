@@ -247,9 +247,41 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
     file dialogs do remember recent folders, as for every program.
   - `tests/test_gui.py` drives the real window (fields, buttons; only the file
     dialogs are replaced) and is skipped where no display is available.
-- [ ] **8. Other optional extras.** Public-key mode (encrypt to the recipient's
-  key, so no shared passphrase); error correction so messages can survive mild
-  re-compression.
+- [x] **8c. Public-key mode.** Hide a message for someone's public key, so no
+  passphrase has to be agreed first. Done:
+  - **Keys** (`src/stego/keys.py`): `stego keygen -o my.key` makes an X25519 key
+    pair. The private key file is three lines of text; the key in it is encrypted
+    with ChaCha20-Poly1305 under Argon2id of its own passphrase, with the public
+    key authenticated alongside so it can be shown without the passphrase but not
+    swapped. The file doesn't name this tool. Public keys are shared as `pub1` and
+    58 letters and digits, with a checksum that catches typos and cut-off copies.
+  - **Format** (`src/stego/crypto.py`): the same as passphrase mode, except the
+    first field is the sender's one-time public key (32 bytes, new per message)
+    instead of the salt, and the header and payload keys come from HKDF-SHA256
+    over the X25519 shared secret, bound to both public keys. 70 bytes of overhead
+    instead of 54, so capacity is 16 bytes less.
+  - **The one-time key looks random** (`src/stego/curve.py`). A plain X25519
+    public key doesn't: it always lies in the curve's prime-order subgroup, which
+    anyone can test, and its bits follow the curve's structure. So the key is
+    "dirty" (a random point of small order is added, which the key exchange removes
+    again) and stored as its Elligator 2 representative, which is evenly
+    distributed. The `cryptography` library offers neither, so this is written out
+    with plain integers (a Montgomery ladder) and tested against the library's own
+    X25519: same public keys, same shared secrets.
+  - **Hiding:** layout 2 as for passphrases. The position key comes from the
+    recipient's public key, since the receiver must find the one-time key before
+    anything else. Anyone holding the public key can therefore find the same 54
+    bytes in any image, but in an image with a message they are as random as in
+    one without, so they give nothing away.
+  - **Commands:** `stego embed ... --to pub1...` (or a file containing the key)
+    asks for no passphrase; `stego extract ... --key my.key` asks for the key
+    file's passphrase; `stego pubkey my.key` shows the public key again. The
+    window has a choice of lock on both pages, and a third page for making a key
+    pair and showing or copying a public key.
+  - Pinned by `tests/data/sample.key` (a test key; its passphrase is in the tests)
+    and `sample_key_v2.png` / `.jpg`.
+- [ ] **8. Other optional extras.** Error correction so messages can survive
+  mild re-compression.
 
 ## Commands
 
@@ -258,6 +290,9 @@ stego-gui                                        (a window for all of the below)
 stego capacity photo.jpg
 stego embed photo.jpg -o out.jpg                 (asks for the message, then the passphrase twice)
 stego extract out.jpg                            (asks for the passphrase, prints the message)
+stego keygen -o my.key                           (a key pair; prints the public key, pub1...)
+stego embed photo.jpg -o out.jpg --to pub1...    (only the key's owner can read it)
+stego extract out.jpg --key my.key               (asks for the key file's passphrase)
 ```
 
 ## Limits to know up front

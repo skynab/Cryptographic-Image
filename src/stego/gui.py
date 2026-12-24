@@ -1,12 +1,13 @@
 """A small window for hiding and reading messages, for use without a terminal.
 
 Start it with ``stego-gui`` (installed with the package) or ``python -m stego.gui``. It does what
-the ``stego`` command does, with the same checks, settings and files: one page hides a message,
-the other reads one.
+the ``stego`` command does, with the same checks, settings and files. Three pages: hide a message
+(with a passphrase or for someone's public key), read one, and make or show keys.
 
 Nothing is written anywhere except the files you choose: no settings, no list of recent files, no
-log. Passphrases are cleared from the window after each use. Hiding runs in the background, so the
-window stays responsive; it can't be closed until that has finished, so no file is left half done.
+log. Passphrases are cleared from the window after each use. Slow work runs in the background, so
+the window stays responsive; it can't be closed until that has finished, so no file is left half
+done.
 """
 
 from __future__ import annotations
@@ -14,12 +15,13 @@ from __future__ import annotations
 import sys
 import threading
 import tkinter as tk
+from contextlib import contextmanager
 from pathlib import Path
 from tkinter import filedialog, ttk
 
-from stego import core, notes
+from stego import core, keys, notes
 from stego.carriers import open_carrier
-from stego.crypto import DEFAULT_KDF, OVERHEAD, KdfParams, packed_size
+from stego.crypto import DEFAULT_KDF, KEY_OVERHEAD, OVERHEAD, KdfParams, packed_size
 from stego.errors import StegoError
 
 _PAD = 8
@@ -27,6 +29,7 @@ _WRAP = 540  # pixels at which notes and status messages wrap
 _ERROR = "#b00020"
 _WARNING = "#8a5a00"
 _IMAGES = [("Images", "*.jpg *.jpeg *.png"), ("All files", "*.*")]
+_KEY_FILES = [("Key files", "*.key"), ("All files", "*.*")]
 # Keys that only move around or copy, which a read-only text box still lets through.
 _READ_ONLY_KEYS = {"Left", "Right", "Up", "Down", "Home", "End", "Prior", "Next", "Tab"}
 
@@ -36,22 +39,28 @@ class App:
         self.root = root
         self.params = params  # tests use cheaper Argon2 settings
         root.title("Cryptographic Image")
-        root.minsize(600, 560)
-        notebook = ttk.Notebook(root)
-        notebook.pack(fill="both", expand=True, padx=_PAD, pady=_PAD)
-        self.hide_page = HidePage(notebook, self)
-        self.read_page = ReadPage(notebook, self)
-        notebook.add(self.hide_page.frame, text="Hide a message")
-        notebook.add(self.read_page.frame, text="Read a message")
+        root.minsize(600, 600)
+        self.notebook = ttk.Notebook(root)
+        self.notebook.pack(fill="both", expand=True, padx=_PAD, pady=_PAD)
+        self.hide_page = HidePage(self.notebook, self)
+        self.read_page = ReadPage(self.notebook, self)
+        self.keys_page = KeysPage(self.notebook, self)
+        self.notebook.add(self.hide_page.frame, text="Hide a message")
+        self.notebook.add(self.read_page.frame, text="Read a message")
+        self.notebook.add(self.keys_page.frame, text="Keys")
         root.protocol("WM_DELETE_WINDOW", self.close)
 
     @property
+    def pages(self) -> list[_Page]:
+        return [self.hide_page, self.read_page, self.keys_page]
+
+    @property
     def busy(self) -> bool:
-        return self.hide_page.busy or self.read_page.busy
+        return any(page.busy for page in self.pages)
 
     def close(self) -> None:
         if self.busy:
-            for page in (self.hide_page, self.read_page):
+            for page in self.pages:
                 if page.busy:
                     page.set_status("Please wait until this has finished; then the window can close.")
             return
@@ -66,6 +75,7 @@ class _Page:
         self.busy = False
         self._buttons: list[ttk.Button] = []
         self._row = 0
+        self._collecting: list[tk.Widget] | None = None
 
     # --- Building ---
 
@@ -73,22 +83,57 @@ class _Page:
         self._row += 1
         return self._row - 1
 
+    def _place(self, widget: tk.Widget, **grid) -> tk.Widget:
+        widget.grid(**grid)
+        if self._collecting is not None:
+            self._collecting.append(widget)
+        return widget
+
+    @contextmanager
+    def _group(self):
+        """Collects the widgets placed inside the ``with`` block, so they can be shown or hidden."""
+        self._collecting = []
+        try:
+            yield self._collecting
+        finally:
+            self._collecting = None
+
+    def _label(self, text: str, row: int, **grid) -> ttk.Label:
+        options = {"sticky": "w", "pady": _PAD // 2} | grid
+        return self._place(ttk.Label(self.frame, text=text), row=row, column=0, **options)
+
+    def _note(self, **options) -> ttk.Label:
+        label = ttk.Label(self.frame, wraplength=_WRAP, justify="left", **options)
+        return self._place(label, row=self._next_row(), column=1, columnspan=2, sticky="w", padx=(_PAD, 0))
+
     def _file_row(self, label: str, variable: tk.StringVar, choose) -> ttk.Entry:
         row = self._next_row()
-        ttk.Label(self.frame, text=label).grid(row=row, column=0, sticky="w", pady=_PAD // 2)
+        self._label(label, row)
         entry = ttk.Entry(self.frame, textvariable=variable)
-        entry.grid(row=row, column=1, sticky="ew", padx=(_PAD, _PAD))
-        self._button("Choose…", choose).grid(row=row, column=2)
+        self._place(entry, row=row, column=1, sticky="ew", padx=_PAD)
+        self._place(self._button("Choose…", choose), row=row, column=2)
         return entry
+
+    def _choice_row(
+        self, label: str, variable: tk.StringVar, choices: list[tuple[str, str]], command
+    ) -> None:
+        row = self._next_row()
+        self._label(label, row)
+        holder = ttk.Frame(self.frame)
+        self._place(holder, row=row, column=1, columnspan=2, sticky="w", padx=(_PAD, 0))
+        for text, value in choices:
+            button = ttk.Radiobutton(holder, text=text, value=value, variable=variable, command=command)
+            button.pack(side="left", padx=(0, 2 * _PAD))
 
     def _passphrase_rows(self, labels: list[str]) -> list[tk.StringVar]:
         variables, entries = [], []
+        self.passphrase_labels = []
         for label in labels:
             row = self._next_row()
-            ttk.Label(self.frame, text=label).grid(row=row, column=0, sticky="w", pady=_PAD // 2)
+            self.passphrase_labels.append(self._label(label, row))
             variable = tk.StringVar()
             entry = ttk.Entry(self.frame, textvariable=variable, show="•")
-            entry.grid(row=row, column=1, columnspan=2, sticky="ew", padx=(_PAD, 0))
+            self._place(entry, row=row, column=1, columnspan=2, sticky="ew", padx=(_PAD, 0))
             variables.append(variable)
             entries.append(entry)
         shown = tk.BooleanVar(value=False)
@@ -97,20 +142,29 @@ class _Page:
             for entry in entries:
                 entry.configure(show="" if shown.get() else "•")
 
-        ttk.Checkbutton(self.frame, text="Show passphrase", variable=shown, command=toggle).grid(
-            row=self._next_row(), column=1, sticky="w", padx=(_PAD, 0)
-        )
+        check = ttk.Checkbutton(self.frame, text="Show passphrase", variable=shown, command=toggle)
+        self._place(check, row=self._next_row(), column=1, sticky="w", padx=(_PAD, 0))
         return variables
+
+    def _short_passphrase_note(self, passphrase: tk.StringVar) -> ttk.Label:
+        note = self._note(foreground=_WARNING)
+
+        def changed(*_) -> None:
+            short = 0 < len(passphrase.get()) < notes.SHORT_PASSPHRASE
+            note.configure(text=notes.SHORT_PASSPHRASE_NOTE if short else "")
+
+        passphrase.trace_add("write", changed)
+        return note
 
     def _text_box(self, label: str, **options) -> tk.Text:
         """A multi-line text box with a scroll bar, taking up any spare height of the page."""
         row = self._next_row()
-        ttk.Label(self.frame, text=label).grid(row=row, column=0, sticky="nw", pady=_PAD // 2)
+        self._label(label, row, sticky="nw")
         holder = ttk.Frame(self.frame)
-        holder.grid(row=row, column=1, columnspan=2, sticky="nsew", padx=(_PAD, 0), pady=_PAD // 2)
+        self._place(holder, row=row, column=1, columnspan=2, sticky="nsew", padx=(_PAD, 0), pady=_PAD // 2)
         holder.columnconfigure(0, weight=1)
         holder.rowconfigure(0, weight=1)
-        box = tk.Text(holder, height=9, wrap="word", font="TkTextFont", **options)
+        box = tk.Text(holder, height=8, wrap="word", font="TkTextFont", **options)
         box.grid(row=0, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(holder, orient="vertical", command=box.yview)
         scroll.grid(row=0, column=1, sticky="ns")
@@ -123,12 +177,22 @@ class _Page:
         self._buttons.append(button)
         return button
 
+    def _action_row(self, text: str, command) -> ttk.Button:
+        button = self._button(text, command)
+        self._place(button, row=self._next_row(), column=1, columnspan=2, sticky="e", pady=(_PAD, 0))
+        return button
+
     def _status_rows(self) -> None:
         self.progress = ttk.Progressbar(self.frame, mode="indeterminate")
         self.progress.grid(row=self._next_row(), column=0, columnspan=3, sticky="ew", pady=(_PAD, 0))
         self.progress.grid_remove()  # shown only while working
         self.status = ttk.Label(self.frame, wraplength=_WRAP, justify="left")
         self.status.grid(row=self._next_row(), column=0, columnspan=3, sticky="w", pady=(_PAD, 0))
+
+    @staticmethod
+    def _show_group(widgets: list[tk.Widget], visible: bool) -> None:
+        for widget in widgets:
+            widget.grid() if visible else widget.grid_remove()
 
     # --- Running ---
 
@@ -180,28 +244,44 @@ class HidePage(_Page):
     def __init__(self, notebook: ttk.Notebook, app: App):
         super().__init__(notebook, app)
         self.cover = tk.StringVar()
-        self._capacity: int | None = None
+        self.lock = tk.StringVar(value="passphrase")
+        self.recipient = tk.StringVar()
+        self._cover: tuple[str, list[str], int, int] | None = None  # kind, notes, both limits
         self._pending_size = None
 
         entry = self._file_row("Image:", self.cover, self.choose_cover)
         entry.bind("<Return>", lambda _: self.refresh_cover())
         entry.bind("<FocusOut>", lambda _: self.refresh_cover())
-        self.cover_info = ttk.Label(self.frame, wraplength=_WRAP, justify="left")
-        self.cover_info.grid(row=self._next_row(), column=1, columnspan=2, sticky="w", padx=(_PAD, 0))
+        self.cover_info = self._note()
 
         self.message = self._text_box("Message:", undo=True)
         self.message.bind("<<Modified>>", self._message_changed)
-        self.size = ttk.Label(self.frame)
-        self.size.grid(row=self._next_row(), column=1, columnspan=2, sticky="w", padx=(_PAD, 0))
+        self.size = self._note()
 
-        self.passphrase, self.repeat = self._passphrase_rows(["Passphrase:", "Repeat it:"])
-        self.passphrase_note = ttk.Label(self.frame, wraplength=_WRAP, justify="left", foreground=_WARNING)
-        self.passphrase_note.grid(row=self._next_row(), column=1, columnspan=2, sticky="w", padx=(_PAD, 0))
-        self.passphrase.trace_add("write", lambda *_: self._passphrase_changed())
-
-        self.hide_button = self._button("Hide and save as…", self.hide_message)
-        self.hide_button.grid(row=self._next_row(), column=1, columnspan=2, sticky="e", pady=(_PAD, 0))
+        self._choice_row(
+            "Lock it with:",
+            self.lock,
+            [("a passphrase", "passphrase"), ("someone's public key", "key")],
+            self._lock_changed,
+        )
+        with self._group() as self._passphrase_widgets:
+            self.passphrase, self.repeat = self._passphrase_rows(["Passphrase:", "Repeat it:"])
+            self.passphrase_note = self._short_passphrase_note(self.passphrase)
+        with self._group() as self._key_widgets:
+            row = self._next_row()
+            self._label("Public key:", row)
+            entry = ttk.Entry(self.frame, textvariable=self.recipient)
+            self._place(entry, row=row, column=1, sticky="ew", padx=_PAD)
+            self._place(self._button("From a file…", self.recipient_from_file), row=row, column=2)
+            self._note(text="Only the owner of the matching private key can read the message. "
+                       "Paste their public key (it starts with pub1) or take it from a file they sent.")
+        self.hide_button = self._action_row("Hide and save as…", self.hide_message)
         self._status_rows()
+        self._lock_changed()
+
+    @property
+    def for_key(self) -> bool:
+        return self.lock.get() == "key"
 
     def choose_cover(self) -> None:
         path = filedialog.askopenfilename(parent=self.frame, title="Choose an image", filetypes=_IMAGES)
@@ -209,22 +289,51 @@ class HidePage(_Page):
             self.cover.set(path)
             self.refresh_cover()
 
-    def refresh_cover(self) -> None:
-        self._capacity = None
-        path = self.cover.get().strip()
+    def recipient_from_file(self) -> None:
+        path = filedialog.askopenfilename(parent=self.frame, title="Choose a file with a public key")
         if not path:
-            self.cover_info.configure(text="")
-        else:
+            return
+        try:
+            self.recipient.set(keys.format_public(keys.read_public(path)))
+        except (StegoError, OSError) as error:
+            self.set_status(notes.describe(error), error=True)
+
+    def refresh_cover(self) -> None:
+        self._cover = None
+        path = self.cover.get().strip()
+        if path:
             try:
                 carrier = open_carrier(path)
             except (StegoError, OSError) as error:
                 self.cover_info.configure(text=notes.describe(error), foreground=_ERROR)
-            else:
-                self._capacity = core.safe_capacity(carrier)
-                lines = [f"{carrier.kind} image. It can safely hide up to {self._capacity:,} bytes."]
-                lines += [f"Note: {warning}" for warning in carrier.warnings]
-                self.cover_info.configure(text="\n".join(lines), foreground="")
+                self._update_size()
+                return
+            limits = core.safe_capacity(carrier), core.safe_capacity(carrier, for_key=True)
+            self._cover = (carrier.kind, list(carrier.warnings), *limits)
+        self._describe_cover()
         self._update_size()
+
+    def _lock_changed(self) -> None:
+        self._show_group(self._passphrase_widgets, not self.for_key)
+        self._show_group(self._key_widgets, self.for_key)
+        self._describe_cover()
+        self._update_size()
+
+    @property
+    def _limit(self) -> int | None:
+        if self._cover is None:
+            return None
+        return self._cover[3] if self.for_key else self._cover[2]
+
+    def _describe_cover(self) -> None:
+        if self._cover is None:
+            if not self.cover.get().strip():
+                self.cover_info.configure(text="")
+            return
+        kind, warnings, _, _ = self._cover
+        lines = [f"{kind} image. It can safely hide up to {self._limit:,} bytes."]
+        lines += [f"Note: {warning}" for warning in warnings]
+        self.cover_info.configure(text="\n".join(lines), foreground="")
 
     def _message_changed(self, _event=None) -> None:
         self.message.edit_modified(False)  # so the next change raises the event again
@@ -238,25 +347,22 @@ class HidePage(_Page):
         if not message:
             self.size.configure(text="")
             return
-        needed = packed_size(message) - OVERHEAD  # after compression, as the limit counts it
-        if self._capacity is None:
+        # After compression, as the limit counts it.
+        needed = packed_size(message, for_key=self.for_key) - (KEY_OVERHEAD if self.for_key else OVERHEAD)
+        limit = self._limit
+        if limit is None:
             self.size.configure(text=f"{needed:,} bytes after compression", foreground="")
-        elif needed > self._capacity:
-            self.size.configure(text=f"{needed:,} of {self._capacity:,} bytes: too long", foreground=_ERROR)
+        elif needed > limit:
+            self.size.configure(text=f"{needed:,} of {limit:,} bytes: too long", foreground=_ERROR)
         else:
-            self.size.configure(text=f"{needed:,} of {self._capacity:,} bytes", foreground="")
-
-    def _passphrase_changed(self) -> None:
-        length = len(self.passphrase.get())
-        short = 0 < length < notes.SHORT_PASSPHRASE
-        self.passphrase_note.configure(text=notes.SHORT_PASSPHRASE_NOTE if short else "")
+            self.size.configure(text=f"{needed:,} of {limit:,} bytes", foreground="")
 
     def _message_bytes(self) -> bytes:
         return self.message.get("1.0", "end-1c").encode("utf-8")
 
     def hide_message(self) -> None:
         message = self._message_bytes()
-        passphrase = self.passphrase.get()
+        passphrase, recipient = self.passphrase.get(), None
         try:
             cover = Path(self.cover.get().strip())
             if not cover.name:
@@ -264,8 +370,13 @@ class HidePage(_Page):
             carrier = open_carrier(cover)
             if not message:
                 raise StegoError("The message is empty.")
-            core.check_fits(carrier, message)
-            notes.check_passphrase(passphrase, self.repeat.get())
+            if self.for_key:
+                if not self.recipient.get().strip():
+                    raise StegoError("Paste the public key of the person the message is for.")
+                recipient = keys.parse_public(self.recipient.get())
+            core.check_fits(carrier, message, for_key=self.for_key)
+            if not self.for_key:
+                notes.check_passphrase(passphrase, self.repeat.get())
         except (StegoError, OSError) as error:
             self.set_status(notes.describe(error), error=True)
             return
@@ -289,7 +400,10 @@ class HidePage(_Page):
             return
 
         def work():
-            result = core.hide(carrier, message, passphrase, params=self.app.params)
+            if recipient is not None:
+                result = core.hide_for(carrier, message, recipient)
+            else:
+                result = core.hide(carrier, message, passphrase, params=self.app.params)
             carrier.save(output)
             return result
 
@@ -297,6 +411,8 @@ class HidePage(_Page):
             self.passphrase.set("")
             self.repeat.set("")
             summary = notes.hiding_summary(len(message), output, result, carrier)
+            if recipient is not None:
+                summary += " Only the owner of the private key for that public key can read it."
             self.set_status(f"{summary}\n\n{notes.AFTER_HIDING}")
 
         self._in_background(work, done, "Hiding the message. This can take a few seconds…")
@@ -306,12 +422,21 @@ class ReadPage(_Page):
     def __init__(self, notebook: ttk.Notebook, app: App):
         super().__init__(notebook, app)
         self.image = tk.StringVar()
+        self.unlock = tk.StringVar(value="passphrase")
+        self.key_file = tk.StringVar()
         self.found: bytes | None = None
 
         self._file_row("Image:", self.image, self.choose_image)
+        self._choice_row(
+            "Unlock with:",
+            self.unlock,
+            [("a passphrase", "passphrase"), ("my key file", "key")],
+            self._unlock_changed,
+        )
+        with self._group() as self._key_widgets:
+            self._file_row("Key file:", self.key_file, self.choose_key_file)
         (self.passphrase,) = self._passphrase_rows(["Passphrase:"])
-        self.read_button = self._button("Read the message", self.read_message)
-        self.read_button.grid(row=self._next_row(), column=1, columnspan=2, sticky="e", pady=(_PAD, 0))
+        self.read_button = self._action_row("Read the message", self.read_message)
 
         self.message = self._text_box("Message:")
         # Read-only, but still selectable and copyable.
@@ -323,6 +448,15 @@ class ReadPage(_Page):
         self.save_button.grid(row=self._next_row(), column=1, columnspan=2, sticky="e")
         self._status_rows()
         self._show(None)
+        self._unlock_changed()
+
+    @property
+    def with_key(self) -> bool:
+        return self.unlock.get() == "key"
+
+    def _unlock_changed(self) -> None:
+        self._show_group(self._key_widgets, self.with_key)
+        self.passphrase_labels[0].configure(text="Its passphrase:" if self.with_key else "Passphrase:")
 
     def choose_image(self) -> None:
         path = filedialog.askopenfilename(parent=self.frame, title="Choose an image", filetypes=_IMAGES)
@@ -331,20 +465,35 @@ class ReadPage(_Page):
             self._show(None)
             self.set_status("")
 
+    def choose_key_file(self) -> None:
+        path = filedialog.askopenfilename(
+            parent=self.frame, title="Choose your key file", filetypes=_KEY_FILES
+        )
+        if path:
+            self.key_file.set(path)
+
     def read_message(self) -> None:
         passphrase = self.passphrase.get()
+        key_file = Path(self.key_file.get().strip()) if self.with_key else None
         self._show(None)
         try:
             image = Path(self.image.get().strip())
             if not image.name:
                 raise StegoError("Choose the image that holds the message.")
+            if key_file is not None:
+                if not key_file.name:
+                    raise StegoError("Choose your key file.")
+                keys.public_of(key_file)  # is it a key file at all?
             notes.check_passphrase(passphrase)
-        except StegoError as error:
-            self.set_status(str(error), error=True)
+        except (StegoError, OSError) as error:
+            self.set_status(notes.describe(error), error=True)
             return
 
         def work() -> bytes:
-            return core.reveal(open_carrier(image), passphrase, params=self.app.params)
+            carrier = open_carrier(image)
+            if key_file is not None:
+                return core.reveal_with(carrier, keys.load(key_file, passphrase, params=self.app.params))
+            return core.reveal(carrier, passphrase, params=self.app.params)
 
         def done(message: bytes) -> None:
             self.passphrase.set("")
@@ -382,6 +531,93 @@ class ReadPage(_Page):
                 f"Found a {len(message):,}-byte message, but it isn't plain text. "
                 "Save it as a file to open it with the right program."
             )
+
+
+class KeysPage(_Page):
+    def __init__(self, notebook: ttk.Notebook, app: App):
+        super().__init__(notebook, app)
+        self.public = tk.StringVar()
+
+        intro = ttk.Label(
+            self.frame,
+            wraplength=_WRAP,
+            justify="left",
+            text="With a key pair, others can hide messages for you without agreeing on a passphrase "
+            "first. You keep the private key: a file, locked with its own passphrase. You give the "
+            "public key to anyone who should be able to write to you.",
+        )
+        intro.grid(row=self._next_row(), column=0, columnspan=3, sticky="w", pady=(0, _PAD))
+        self.passphrase, self.repeat = self._passphrase_rows(["Passphrase:", "Repeat it:"])
+        self.passphrase_note = self._short_passphrase_note(self.passphrase)
+        self.make_button = self._action_row("Make a key pair and save the private key as…", self.make_keys)
+
+        separator = ttk.Separator(self.frame)
+        separator.grid(row=self._next_row(), column=0, columnspan=3, sticky="ew", pady=2 * _PAD)
+        row = self._next_row()
+        self._label("Public key:", row)
+        shown = ttk.Entry(self.frame, textvariable=self.public, state="readonly")
+        shown.grid(row=row, column=1, sticky="ew", padx=_PAD)
+        self.copy_button = self._button("Copy", self.copy_public)
+        self.copy_button.grid(row=row, column=2)
+        self.show_button = self._action_row("Show the public key of a key file…", self.show_public)
+        self.frame.rowconfigure(self._next_row(), weight=1)  # spare height goes here
+        self._status_rows()
+        self._public_changed()
+
+    def make_keys(self) -> None:
+        passphrase = self.passphrase.get()
+        try:
+            notes.check_passphrase(passphrase, self.repeat.get())
+        except StegoError as error:
+            self.set_status(str(error), error=True)
+            return
+        chosen = filedialog.asksaveasfilename(
+            parent=self.frame,
+            title="Save your private key",
+            initialfile="private.key",
+            defaultextension=".key",
+            filetypes=_KEY_FILES,
+        )
+        if not chosen:
+            return
+
+        def done(public: str) -> None:
+            self.passphrase.set("")
+            self.repeat.set("")
+            self._set_public(public)
+            self.set_status(
+                f"Saved your private key to {chosen}. Keep it, and its passphrase, secret: without both, "
+                "messages hidden for you can't be read. Give the public key above to anyone who should be "
+                "able to hide messages for you."
+            )
+
+        def work() -> str:
+            return keys.create(chosen, passphrase, params=self.app.params)
+
+        self._in_background(work, done, "Making keys…")
+
+    def show_public(self) -> None:
+        path = filedialog.askopenfilename(parent=self.frame, title="Choose a key file", filetypes=_KEY_FILES)
+        if not path:
+            return
+        try:
+            self._set_public(keys.public_of(path))
+        except (StegoError, OSError) as error:
+            self.set_status(notes.describe(error), error=True)
+            return
+        self.set_status(f"The public key of {path}.")
+
+    def copy_public(self) -> None:
+        self.frame.clipboard_clear()
+        self.frame.clipboard_append(self.public.get())
+        self.set_status("Copied the public key.")
+
+    def _set_public(self, public: str) -> None:
+        self.public.set(public)
+        self._public_changed()
+
+    def _public_changed(self) -> None:
+        self.copy_button.state(["!disabled"] if self.public.get() else ["disabled"])
 
 
 def _ignore_editing(event: tk.Event) -> str | None:

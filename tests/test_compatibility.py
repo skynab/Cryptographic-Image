@@ -7,16 +7,20 @@ unreadable. Don't regenerate the files to make it pass; fix the change instead, 
 format version and keep reading the old one.
 
 - sample_v1.*: hiding layout 1 (Hamming codes over busy spots), made by step 7 of PLAN.md.
-- sample_v2.*: hiding layout 2 (syndrome-trellis codes over all spots), made by step 8.
+- sample_v2.*: hiding layout 2 (syndrome-trellis codes over all spots), made by step 8a.
+- sample_key_v2.*: layout 2 in public-key mode, hidden for the public key of sample.key, made by
+  step 8c. sample.key is a test key: its passphrase is below, so it protects nothing.
 
-Both use version 1 of the encrypted format (``stego.crypto``).
+All use version 1 of the encrypted format (``stego.crypto``), and the key file version 1 of its
+format (``stego.keys``).
 """
 
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
-from stego import core
+from stego import core, keys
 from stego.carriers import open_carrier
 from stego.errors import NotFoundError
 
@@ -39,3 +43,21 @@ def test_saved_sample_still_decodes(name):
 def test_saved_sample_with_the_wrong_passphrase_finds_nothing(name):
     with pytest.raises(NotFoundError):
         core.reveal(open_carrier(DATA / name), "not the sample passphrase")
+
+
+KEY_MESSAGE = "Key sample: meet at the café at 9.".encode()
+KEY_PUBLIC = "pub1b7vc5twf27dsvdux6q6i3cwdtqpqxnl53la3fuwhinqgvsfuqindnakdka"
+
+
+def test_saved_key_file_still_opens():
+    assert keys.public_of(DATA / "sample.key") == KEY_PUBLIC
+    private_key = keys.load(DATA / "sample.key", PASSPHRASE)
+    assert keys.format_public(private_key.public_key().public_bytes_raw()) == KEY_PUBLIC
+
+
+@pytest.mark.parametrize("name", ["sample_key_v2.png", "sample_key_v2.jpg"])
+def test_saved_key_sample_still_decodes(name):
+    private_key = keys.load(DATA / "sample.key", PASSPHRASE)
+    assert core.reveal_with(open_carrier(DATA / name), private_key) == KEY_MESSAGE
+    with pytest.raises(NotFoundError):
+        core.reveal_with(open_carrier(DATA / name), X25519PrivateKey.generate())
