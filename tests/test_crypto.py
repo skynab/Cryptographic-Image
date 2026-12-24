@@ -58,7 +58,27 @@ def test_format_v1_test_vector_still_decodes():
     assert unpack(vector, "test vector passphrase") == expected
 
 
+def test_unpack_from_reads_only_what_it_needs(fast_kdf):
+    message = os.urandom(100)
+    packed = pack(message, PASS, params=fast_kdf)
+    requests = []
+    stream = iter([packed[: SALT_SIZE + HEADER_SIZE], packed[SALT_SIZE + HEADER_SIZE :]])
+
+    def read(size):
+        requests.append(size)
+        return next(stream)
+
+    assert crypto.unpack_from(read, PASS, params=fast_kdf) == message
+    assert requests == [SALT_SIZE + HEADER_SIZE, len(message) + crypto.TAG_SIZE]
+
+
 # --- Size and appearance ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("message", MESSAGES.values(), ids=MESSAGES.keys())
+def test_packed_size_is_exact(message, fast_kdf):
+    assert crypto.packed_size(message) == len(pack(message, PASS, params=fast_kdf))
+
 
 
 def test_layout_sizes():

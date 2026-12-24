@@ -19,15 +19,19 @@ decrypts (which needs the right passphrase) do the errors get more specific.
 
 from __future__ import annotations
 
+import io
 import os
 import struct
 import unicodedata
 import zlib
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from argon2.low_level import Type, hash_secret_raw
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+
+from stego.errors import DecryptionError, UnsupportedFormatError
 
 FORMAT_VERSION = 1
 FLAG_COMPRESSED = 0x01
@@ -55,14 +59,6 @@ _DAMAGED = (
     "Found a message for this passphrase, but it is damaged. "
     "The image may have been edited or re-saved."
 )
-
-
-class DecryptionError(Exception):
-    """No message could be recovered from the data."""
-
-
-class UnsupportedFormatError(Exception):
-    """The message was found but uses a format this version doesn't understand."""
 
 
 @dataclass(frozen=True)
@@ -110,17 +106,25 @@ def derive_position_key(passphrase: str, params: KdfParams = DEFAULT_KDF) -> byt
     return _argon2(_passphrase_bytes(passphrase), _POSITION_SALT, KEY_SIZE, params)
 
 
+def _compress(message: bytes) -> tuple[bytes, int]:
+    compressed = zlib.compress(message, level=9)
+    if len(compressed) < len(message):
+        return compressed, FLAG_COMPRESSED
+    return message, 0
+
+
+def packed_size(message: bytes) -> int:
+    """How many bytes ``pack(message, ...)`` will return."""
+    return len(_compress(message)[0]) + OVERHEAD
+
+
 def pack(message: bytes, passphrase: str, *, params: KdfParams = DEFAULT_KDF) -> bytes:
     """Encrypt ``message`` into the byte layout described at the top of this module."""
     secret = _passphrase_bytes(passphrase)
     if len(message) > MAX_MESSAGE_SIZE:
         raise ValueError(f"Messages are limited to {MAX_MESSAGE_SIZE} bytes.")
 
-    body, flags = message, 0
-    compressed = zlib.compress(message, level=9)
-    if len(compressed) < len(message):
-        body, flags = compressed, FLAG_COMPRESSED
-
+    body, flags = _compress(message)
     salt = os.urandom(SALT_SIZE)
     header_cipher, payload_cipher = _message_ciphers(secret, salt, params)
     header = header_cipher.encrypt(_NONCE, _HEADER.pack(FORMAT_VERSION, flags, len(body)), None)
@@ -133,12 +137,24 @@ def unpack(data: bytes, passphrase: str, *, params: KdfParams = DEFAULT_KDF) -> 
 
     Raises DecryptionError if nothing can be recovered.
     """
+    return unpack_from(io.BytesIO(data).read, passphrase, params=params)
+
+
+def unpack_from(
+    read: Callable[[int], bytes], passphrase: str, *, params: KdfParams = DEFAULT_KDF
+) -> bytes:
+    """Like ``unpack``, but pulls bytes on demand.
+
+    ``read(n)`` must return the next n bytes, or fewer if the source runs out. It is called
+    twice at most: once for the salt and header, then once for exactly the payload, so
+    extraction never reads more of an image than the message occupies.
+    """
     secret = _passphrase_bytes(passphrase)
-    if len(data) < OVERHEAD:
+    prefix = read(SALT_SIZE + HEADER_SIZE)
+    if len(prefix) < SALT_SIZE + HEADER_SIZE:
         raise DecryptionError(_NOT_FOUND)
 
-    salt = bytes(data[:SALT_SIZE])
-    header = bytes(data[SALT_SIZE : SALT_SIZE + HEADER_SIZE])
+    salt, header = prefix[:SALT_SIZE], prefix[SALT_SIZE:]
     header_cipher, payload_cipher = _message_ciphers(secret, salt, params)
     try:
         version, flags, body_len = _HEADER.unpack(header_cipher.decrypt(_NONCE, header, None))
@@ -151,8 +167,7 @@ def unpack(data: bytes, passphrase: str, *, params: KdfParams = DEFAULT_KDF) -> 
             "Found a message for this passphrase, but it was made by a newer version of this tool."
         )
 
-    start = SALT_SIZE + HEADER_SIZE
-    payload = bytes(data[start : start + body_len + TAG_SIZE])
+    payload = read(body_len + TAG_SIZE)
     if len(payload) < body_len + TAG_SIZE:
         raise DecryptionError(_INCOMPLETE)
     try:

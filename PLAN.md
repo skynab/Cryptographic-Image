@@ -75,9 +75,23 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
   ChaCha20, fitted to the exact number of spots by cycle walking. It computes only
   the spots a message needs (the first 2,000 of a 12 MP PNG's 36 million in about
   1 ms). Its output is pinned by a fixed test, since it is part of the format.
-- [ ] **4. PNG version (first working tool).** Pixel changes of ±1 at random
+- [x] **4. PNG version (first working tool).** Pixel changes of ±1 at random
   ("LSB matching"), which is harder to catch than overwriting the lowest bit.
-  First complete `embed` / `extract` / `capacity` commands.
+  First complete `embed` / `extract` / `capacity` commands. Done:
+  - `src/stego/carriers/png.py`: 8-bit RGB, RGBA, grayscale and grayscale+alpha.
+    Alpha values and fully transparent pixels are never touched. Palette, 1-bit,
+    16-bit and color-key-transparency PNGs are refused with an explanation. ICC
+    profile, EXIF, DPI and text chunks are carried over.
+  - `src/stego/core.py`: `hide` / `reveal` / `safe_capacity`, shared by every
+    carrier. Extraction reads only the spots the message occupies (just 38 bytes'
+    worth when the passphrase is wrong).
+  - Safe limit for now: at most 2% of color values (about 15 KB in a full-HD
+    image). Revisit in step 7.
+  - The commands ask for the passphrase at a hidden prompt (twice when
+    embedding), and check everything else first. They refuse to overwrite files
+    without `--force`, and refuse to save a PNG result in a lossy format.
+  - Full-HD test: a 47-byte message changed 408 of 6.2 million values by 1;
+    PSNR 90 dB.
 - [ ] **5. JPEG version.** Read and write the stored coefficients with `jpeglib`,
   keeping the original quantization tables and never re-saving the image. Only
   change coefficients that are already nonzero (F5 / nsF5 style). This is the
@@ -88,7 +102,9 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
 - [ ] **7. Hardening and testing.** PSNR / SSIM quality scores, before/after
   coefficient histograms, standard detection tests, metadata hygiene (keep the
   original camera info, add nothing that points to the tool), safe size limits,
-  clear error messages.
+  clear error messages. Also: re-saved PNGs use Pillow's compression settings,
+  not the original encoder's, so file size and internal structure can change.
+  Look at matching the original more closely.
 - [ ] **8. Optional extras.** Simple GUI; public-key mode (encrypt to the
   recipient's key, so no shared passphrase); error correction so messages can
   survive mild re-compression.

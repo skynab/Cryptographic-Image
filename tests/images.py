@@ -1,0 +1,23 @@
+"""Generated test images."""
+
+import numpy as np
+from PIL import Image
+
+
+def photo_like(mode: str = "RGB", size: tuple[int, int] = (320, 240), seed: int = 0) -> Image.Image:
+    """Smooth gradients plus a little sensor-like noise, roughly how a photo behaves."""
+    rng = np.random.default_rng(seed)
+    width, height = size
+    y, x = np.mgrid[0:height, 0:width]
+    base = np.stack([x * 255 / width, y * 255 / height, (x + y) * 127 / (width + height) + 64], axis=-1)
+    rgb = np.clip(base + rng.normal(0, 6, base.shape), 0, 255).astype(np.uint8)
+    return Image.fromarray(rgb).convert(mode)
+
+
+def with_transparent_left_half(image: Image.Image) -> Image.Image:
+    """RGBA copy whose left half is fully transparent and right half half-transparent."""
+    rgba = np.array(image.convert("RGBA"))
+    half = rgba.shape[1] // 2
+    rgba[:, :half, 3] = 0
+    rgba[:, half:, 3] = 128
+    return Image.fromarray(rgba)

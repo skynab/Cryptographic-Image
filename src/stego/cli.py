@@ -1,13 +1,21 @@
-"""Command-line interface: ``stego capacity | embed | extract``.
-
-The commands are wired up here so the interface is fixed early; each one is
-filled in as the matching build step lands (see PLAN.md).
-"""
+"""Command-line interface: ``stego capacity | embed | extract``."""
 
 from __future__ import annotations
 
 import argparse
+import getpass
 import sys
+from pathlib import Path
+
+from stego import core
+from stego.carriers import open_carrier
+from stego.errors import StegoError
+
+_AFTER_EMBEDDING = (
+    "Share this file exactly as it is, for example as an email attachment or a cloud link. "
+    "Apps that re-save images (most social media and messaging apps) will erase the message.\n"
+    "Delete the original image, so the two can never be compared."
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -26,17 +34,97 @@ def build_parser() -> argparse.ArgumentParser:
     source = emb.add_mutually_exclusive_group(required=True)
     source.add_argument("-m", "--message", help="Message text.")
     source.add_argument("-f", "--message-file", help="Read the message from this file.")
+    emb.add_argument("--force", action="store_true", help="Replace the output file if it exists.")
 
     ext = sub.add_parser("extract", help="Recover and decrypt a hidden message.")
     ext.add_argument("image", help="Image that holds the message.")
     ext.add_argument("-o", "--output", help="Write the message to this file instead of printing it.")
+    ext.add_argument("--force", action="store_true", help="Replace the output file if it exists.")
 
     return parser
 
 
+def _ask_passphrase(*, confirm: bool) -> str:
+    passphrase = getpass.getpass("Passphrase: ")
+    if not passphrase:
+        raise StegoError("The passphrase must not be empty.")
+    if confirm and getpass.getpass("Repeat passphrase: ") != passphrase:
+        raise StegoError("The two passphrases don't match.")
+    return passphrase
+
+
+def _check_output(path: Path, force: bool) -> None:
+    if path.exists() and not force:
+        raise StegoError(f"{path} already exists. Choose another name, or add --force to replace it.")
+
+
+def _capacity(args: argparse.Namespace) -> int:
+    carrier = open_carrier(args.image)
+    print(f"{args.image}: {carrier.kind} image with {carrier.slot_count:,} usable values.")
+    print(f"It can safely hide a message of up to {core.safe_capacity(carrier):,} bytes.")
+    print("Text usually compresses, so somewhat longer text often fits too.")
+    return 0
+
+
+def _embed(args: argparse.Namespace) -> int:
+    output = Path(args.output)
+    carrier = open_carrier(args.cover)
+    if output.suffix.lower() != carrier.extension:
+        raise StegoError(
+            f"Save the result as a {carrier.extension} file. "
+            "Any other format would destroy the hidden message."
+        )
+    _check_output(output, args.force)
+    if args.message is not None:
+        message = args.message.encode("utf-8")
+    else:
+        message = Path(args.message_file).read_bytes()
+    if not message:
+        raise StegoError("The message is empty.")
+    core.check_fits(carrier, message)  # before asking for the passphrase
+
+    result = core.hide(carrier, message, _ask_passphrase(confirm=True))
+    carrier.save(output)
+    share = result.values_changed / carrier.slot_count
+    print(
+        f"Hid {len(message):,} bytes in {output}, changing {result.values_changed:,} "
+        f"of {carrier.slot_count:,} values ({share:.4%})."
+    )
+    print(_AFTER_EMBEDDING)
+    return 0
+
+
+def _extract(args: argparse.Namespace) -> int:
+    output = Path(args.output) if args.output else None
+    if output:
+        _check_output(output, args.force)
+    carrier = open_carrier(args.image)
+    message = core.reveal(carrier, _ask_passphrase(confirm=False))
+
+    if output:
+        output.write_bytes(message)
+        print(f"Saved the {len(message):,}-byte message to {output}.")
+        return 0
+    try:
+        text = message.decode("utf-8")
+    except UnicodeDecodeError:
+        raise StegoError("The message isn't plain text. Use -o to save it to a file.") from None
+    print(text)
+    return 0
+
+
+_COMMANDS = {"capacity": _capacity, "embed": _embed, "extract": _extract}
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    print(f"stego: '{args.command}' is not implemented yet.", file=sys.stderr)
+    try:
+        return _COMMANDS[args.command](args)
+    except StegoError as error:
+        print(f"stego: {error}", file=sys.stderr)
+    except OSError as error:  # missing file, no permission, ...
+        detail = f"{error.filename}: {error.strerror}" if error.filename and error.strerror else error
+        print(f"stego: {detail}", file=sys.stderr)
     return 1
 
 
