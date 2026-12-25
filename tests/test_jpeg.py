@@ -1,4 +1,5 @@
 import os
+import struct
 
 import jpeglib
 import numpy as np
@@ -147,6 +148,89 @@ def test_metadata_is_kept_exactly(tmp_path, fast_kdf):
         assert b.info["icc_profile"] == icc
         assert b.info["comment"] == b"holiday"
     assert layout(out) == layout(cover)  # same segments in the same order: no second JFIF header
+
+
+def with_preview_image(main: bytes, preview: bytes) -> bytes:
+    """A camera-style file: ``main`` with an MPF index (little-endian) and ``preview`` after it."""
+    entries_at = 8 + 2 + 3 * 12 + 4
+    segment_length = 2 + 4 + entries_at + 32
+    preview_at = len(main) + 2 + segment_length - 10  # from the MPF header, which starts at byte 10
+    ifd = struct.pack("<H", 3) + struct.pack("<HHI4s", 0xB000, 7, 4, b"0100")
+    ifd += struct.pack("<HHII", 0xB001, 4, 1, 2) + struct.pack("<HHII", 0xB002, 7, 32, entries_at)
+    ifd += struct.pack("<I", 0)
+    entries = struct.pack("<IIIHH", 0x030000, len(main) + 2 + segment_length, 0, 0, 0)
+    entries += struct.pack("<IIIHH", 0x010001, len(preview), preview_at, 0, 0)
+    mpf = b"MPF\0" + b"II*\0" + struct.pack("<I", 8) + ifd + entries
+    segment = b"\xff\xe2" + struct.pack(">H", segment_length) + mpf
+    assert len(segment) == 2 + segment_length
+    return main[:2] + segment + main[2:] + preview
+
+
+def mpf_entries(data: bytes) -> list[tuple[int, int]]:
+    header = data.index(b"MPF\0") + 4
+    start = header + 8 + 2 + 3 * 12 + 4
+    return [struct.unpack_from("<II", data, start + 16 * n + 4) for n in range(2)]
+
+
+def test_a_cameras_preview_image_is_kept_and_its_index_updated(tmp_path, fast_kdf):
+    main_path = save_jpeg(photo(), tmp_path, "main.jpg")
+    preview = save_jpeg(photo(size=(160, 120)), tmp_path, "p.jpg").read_bytes()
+    cover = tmp_path / "camera.jpg"
+    cover.write_bytes(with_preview_image(main_path.read_bytes(), preview))
+    out, _ = hide_to_file(cover, tmp_path, MESSAGE, fast_kdf)
+
+    data = out.read_bytes()
+    header = data.index(b"MPF\0") + 4
+    (main_size, main_offset), (preview_size, preview_offset) = mpf_entries(data)
+    assert data.endswith(preview)
+    assert data[header + preview_offset :] == preview
+    assert (main_offset, preview_size) == (0, len(preview))
+    assert data[main_size - 2 : main_size] == b"\xff\xd9" and main_size == len(data) - len(preview)
+    assert core.reveal(open_carrier(out), PASS, params=fast_kdf) == MESSAGE
+
+
+def test_a_file_with_many_metadata_segments_works(tmp_path, fast_kdf):
+    """Phone portraits carry depth data in dozens of segments; jpeglib alone fails beyond 50."""
+    data = save_jpeg(photo(), tmp_path).read_bytes()
+    body = b"http://ns.adobe.com/xmp/extension/\0" + os.urandom(2000)
+    segments = b"".join(b"\xff\xe1" + struct.pack(">H", len(body) + 2) + body for _ in range(60))
+    cover = tmp_path / "portrait.jpg"
+    cover.write_bytes(data[:2] + segments + data[2:])
+    out, _ = hide_to_file(cover, tmp_path, MESSAGE, fast_kdf)
+    assert out.read_bytes().count(b"http://ns.adobe.com/xmp/extension/") == 60
+    assert core.reveal(open_carrier(out), PASS, params=fast_kdf) == MESSAGE
+
+
+def with_combined_tables(data: bytes) -> bytes:
+    """``data`` rewritten the way many cameras write: all quantization tables in one segment, and
+    all Huffman tables in another."""
+    segments, scan_start = _header(data)
+    merged = {}
+    for marker, segment in segments:
+        merged.setdefault(marker, []).append(segment)
+    out, done = [], set()
+    for marker, segment in segments:
+        if marker in (0xDB, 0xC4):
+            if marker not in done:
+                body = b"".join(s[4:] for s in merged[marker])
+                out.append(bytes([0xFF, marker]) + struct.pack(">H", len(body) + 2) + body)
+                done.add(marker)
+        else:
+            out.append(segment)
+    return data[:2] + b"".join(out) + data[scan_start:]
+
+
+@pytest.mark.parametrize("optimize", [False, True], ids=["standard tables", "optimized tables"])
+def test_a_cameras_header_layout_is_kept(optimize, tmp_path, fast_kdf):
+    cover = tmp_path / "camera.jpg"
+    cover.write_bytes(with_combined_tables(save_jpeg(photo(), tmp_path, optimize=optimize).read_bytes()))
+    out, _ = hide_to_file(cover, tmp_path, MESSAGE, fast_kdf)
+    before, after = _header(cover.read_bytes())[0], _header(out.read_bytes())[0]
+    assert [m for m, _ in after] == [m for m, _ in before]
+    assert [s for m, s in after if m != 0xC4] == [s for m, s in before if m != 0xC4]
+    if not optimize:  # the same tables, so the very same bytes
+        assert after == before
+    assert core.reveal(open_carrier(out), PASS, params=fast_kdf) == MESSAGE
 
 
 def test_file_without_jfif_header_doesnt_gain_one(tmp_path, fast_kdf):

@@ -177,8 +177,7 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
   - **Safe limit kept at 2%.** Classic detectors barely move at that level, but
     modern machine-learning detectors are stronger and real photos are untested.
     2% already holds about 7.6 KB in a 12 MP photo.
-  - **Still open:** testing on real camera photos (none in the repository yet).
-    Left as they are on purpose: file timestamps (a new file normally has a new
+  - **Real photos** (tested after step 8c, see below). Left as they are on purpose: file timestamps (a new file normally has a new
     date), and the PNG compression stream itself, which differs from the
     original encoder's.
 - [x] **8a. Smarter change costs.** Syndrome-trellis codes (the method used by
@@ -282,6 +281,33 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
     and `sample_key_v2.png` / `.jpg`.
 - [ ] **8. Other optional extras.** Error correction so messages can survive
   mild re-compression.
+- [x] **Real camera photos.** Ten JPEGs from five camera makes (Apple, Canon,
+  Kodak, Fujifilm, Google Pixel; 1.4 to 20 MP), read only, never changed. Most
+  had been resized or re-saved by websites, so they are real photographs but not
+  all straight from a camera. They showed four problems the synthetic images
+  couldn't, all fixed in `src/stego/carriers/`:
+  - **Camera preview images were dropped.** A Canon photo stored a 526 KB preview
+    after the main image, with an index (MPF) pointing to it. Pillow calls such
+    files MPO, so they were refused; now they open as JPEGs, everything after the
+    main image is kept, and the index is updated for the main image's new size.
+  - **Phone portraits couldn't be read.** Pixel portraits carry depth data in 52
+    metadata segments, and jpeglib fails beyond 50. It now reads a temporary copy
+    without the metadata, which is copied over separately anyway.
+  - **The header layout differed from the camera's.** Many cameras put all their
+    tables in one segment; the encoder writes one per table. The header is now
+    rebuilt in the original's order and grouping.
+  - **Channel numbers differed** (since step 5): the encoder numbers the colour
+    channels 0, 1, 2 where almost every JPEG uses 1, 2, 3. The original's numbers
+    are now kept.
+  - Result: all ten open and round-trip, with a passphrase and with a key. On
+    seven, the whole header is byte for byte the original's; the Canon file
+    differs only in the two index values that must change; the other two are a
+    progressive file and one with restart markers, which already get a warning.
+  - Detectors at the size limit (calibration shift, one run on each of 7 photos):
+    this tool −0.03 on average (±0.19, at most +0.17), layout 1 +0.11 (±0.11),
+    plain embedding +0.81 (±0.26). PSNR 58–67 dB.
+  - Speed: a short message takes 0.4–6 s to hide depending on size, and a message
+    at the limit of an 18 MP photo (53 KB) about 30 s. Reading takes under 3 s.
 
 ## Commands
 

@@ -63,6 +63,8 @@ def open_carrier(path: str | PathLike) -> Carrier:
     with image:
         if image.format == "PNG":
             return PngCarrier(path, image)
-        if image.format == "JPEG":
+        # MPO is what Pillow calls a JPEG with more images after the main one (MPF), such as the
+        # preview image many cameras add. The main image is an ordinary JPEG.
+        if image.format in ("JPEG", "MPO"):
             return JpegCarrier(path, image)
         raise UnsupportedImageError(f"{image.format} images aren't supported. Use a JPEG or PNG.")
