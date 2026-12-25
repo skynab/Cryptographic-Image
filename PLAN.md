@@ -1,0 +1,391 @@
+# Plan
+
+A tool that encrypts a message, hides it inside an image so the changes pass for
+ordinary compression noise, and later recovers and decrypts it.
+
+## Key design decisions
+
+### 1. Hide the message in the JPEG's compression data, not in raw pixels
+
+A JPEG stores each 8×8 block of the image as a set of rounded-off frequency
+values (quantized DCT coefficients). We change a few of those values by ±1,
+working on the file's stored data directly instead of decoding and re-saving
+the image. Every change is therefore literally a change to the compression
+noise, and with a small message nothing is visible at all.
+
+A lossless PNG mode (pixel values changed by ±1) comes first as a simpler
+stepping stone and stays as a fallback.
+
+### 2. No reference to the original image; a passphrase instead
+
+If anyone ever has both the original and the modified image, subtracting one
+from the other shows exactly where the message is. So:
+
+- Decoding needs only the modified image and a passphrase both people know.
+- The passphrase also decides how the image's values are grouped to carry each
+  bit, through a keyed shuffle. Without it there is no way to know how to read
+  them, and every bit draws on values from all over the image, so the changes
+  are spread thinly instead of bunched together.
+- Usage advice: use a fresh photo of your own that isn't online (a reverse image
+  search could find the original), and delete the original after embedding.
+
+### 3. Nothing stored in plain view
+
+Encrypted data already looks like random noise, so there are no telltale
+markers, headers or metadata tags. A wrong passphrase and "no message here" give
+the same error, so the tool never confirms a message exists.
+
+## What gets embedded
+
+Implemented in `src/stego/crypto.py` (format version 1). 54 bytes of overhead on
+top of the message:
+
+```
+salt     16 bytes    random, new for every message
+header   22 bytes    encrypted: version(1) flags(1) length(4) + tag(16)
+payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
+```
+
+- **Keys from passphrase:** Argon2id (64 MiB, 3 passes, 4 lanes; about 55 ms
+  here), slow on purpose so guessing passphrases is expensive. Passphrases are
+  Unicode-normalized so the same text always gives the same key.
+- **Encryption:** ChaCha20-Poly1305, which detects tampering and wrong keys. One
+  Argon2id run over (passphrase, salt) gives separate single-use header and
+  payload keys, so a fixed nonce is safe and no nonce is stored.
+- **How spots are grouped:** a separate position key, derived from the
+  passphrase with a fixed salt, drives the shuffle. That lets the decoder find
+  the salt before it knows the encryption key.
+- **Errors:** wrong passphrase, no message and random data all give the same
+  error. Only someone with the right passphrase can see "incomplete" or
+  "damaged".
+- **Compatibility:** a fixed test vector checks that format v1 messages keep
+  decoding.
+
+## Build steps
+
+- [x] **1. Project setup.** Virtual environment, dependencies (`cryptography`,
+  `argon2-cffi`, `Pillow`, `numpy`, `jpeglib`), package layout, pytest, this
+  plan. Confirmed `jpeglib` reads and writes JPEG coefficients losslessly on
+  Python 3.14 / Windows.
+- [x] **2. Encryption and data format.** `pack(message, passphrase) -> bytes` and
+  `unpack`, fully testable without any images. Also `derive_position_key` for
+  step 3.
+- [x] **3. Picking the spots.** Repeatable shuffle of usable spots from the
+  passphrase, plus helpers to convert between bits and bytes. Done in
+  `src/stego/positions.py` as `KeyedShuffle`: a 10-round Feistel network keyed by
+  ChaCha20, fitted to the exact number of spots by cycle walking. It computes only
+  the spots a message needs (the first 2,000 of a 12 MP PNG's 36 million in about
+  1 ms). Its output is pinned by a fixed test, since it is part of the format.
+- [x] **4. PNG version (first working tool).** Pixel changes of ±1 at random
+  ("LSB matching"), which is harder to catch than overwriting the lowest bit.
+  First complete `embed` / `extract` / `capacity` commands. Done:
+  - `src/stego/carriers/png.py`: 8-bit RGB, RGBA, grayscale and grayscale+alpha.
+    Alpha values and fully transparent pixels are never touched. Palette, 1-bit,
+    16-bit and color-key-transparency PNGs are refused with an explanation. ICC
+    profile, EXIF, DPI and text chunks are carried over.
+  - `src/stego/core.py`: `hide` / `reveal` / `safe_capacity`, shared by every
+    carrier. Extraction reads only the spots the message occupies (just 38 bytes'
+    worth when the passphrase is wrong).
+  - Safe limit for now: at most 2% of color values (about 15 KB in a full-HD
+    image). Revisit in step 7.
+  - The commands ask for the passphrase at a hidden prompt (twice when
+    embedding), and check everything else first. They refuse to overwrite files
+    without `--force`, and refuse to save a PNG result in a lossy format.
+  - Full-HD test: a 47-byte message changed 408 of 6.2 million values by 1;
+    PSNR 90 dB.
+- [x] **5. JPEG version.** Read and write the stored coefficients with `jpeglib`,
+  keeping the original quantization tables and never re-saving the image. Only
+  change coefficients that are already nonzero (F5 / nsF5 style). This is the
+  main "looks like compression artifacts" mode. Done in
+  `src/stego/carriers/jpeg.py`:
+  - Spots are the non-zero AC coefficients of every channel. DC values and
+    zeros are never touched. A value that needs changing steps one closer to
+    zero (as stronger compression would), except ±1, which goes to ±2 so it
+    never becomes zero and drops out of the receiver's spot list.
+  - Coefficients are written back exactly; quantization tables, chroma
+    subsampling and odd image sizes all survive. The original's metadata
+    segments (JFIF, EXIF, ICC profile, comments) are spliced back in their
+    original order, because the encoder otherwise adds a second JFIF header (or
+    one a camera file never had). Optimized Huffman tables stay optimized and
+    standard ones stay standard.
+  - Progressive JPEGs come out as baseline (`jpeglib` can't write progressive
+    from coefficients). The tool says so before asking for the passphrase. CMYK
+    JPEGs are refused.
+  - Safe limit for now: at most 2% of non-zero AC values (about 8.7 KB in a
+    12 MP photo). Revisit in step 7.
+  - 12 MP test: a 47-byte message changed 420 of 3.5 million values. The count
+    of ±1 values moved by 229 out of 2.66 million. Largest pixel change 5/255,
+    PSNR 75 dB, file 56 bytes smaller, identical segment layout.
+- [x] **6. Fewer, smarter changes.** Matrix embedding (several bits per change,
+  so far fewer values are touched) and content-adaptive selection (prefer busy,
+  textured areas over smooth ones like sky or skin). Done:
+  - `src/stego/matrix.py`: binary Hamming codes hide p bits in each group of
+    2^p − 1 spots with at most one change.
+  - `src/stego/core.py`: the 38-byte salt and header get up to 1/8 of the spots
+    (their code depends only on the image), and the payload gets the rest (its
+    code depends on its size, which the header gives). Each uses the largest code
+    that fits, so a message is always spread over the whole image.
+  - Busy areas only, by rules embedding can't change, so the receiver finds the
+    same spots. JPEG uses the busiest blocks (by count of non-zero AC values)
+    that together hold half of all usable values. PNG uses one checkerboard
+    color only, rated by the spread of its four neighbors (all the other color,
+    never changed), and keeps the busier half.
+  - The safe limit is still 2% of all usable values, so capacity is unchanged.
+  - Same test images as steps 4 and 5: a 47-byte message now needs 58 changes
+    instead of 420 (JPEG) or 408 (PNG). A message at the size limit needs about
+    3.1–3.5× fewer changes than plain embedding.
+  - The hiding layout changed, so images made with steps 4–5 can't be read.
+    None were shared.
+- [x] **7. Hardening and testing.** PSNR / SSIM quality scores, before/after
+  coefficient histograms, standard detection tests, metadata hygiene (keep the
+  original camera info, add nothing that points to the tool), safe size limits,
+  clear error messages. Done (except real photos, below):
+  - **Format pinned:** `tests/data/sample_v1.png` and `.jpg` hold a known
+    message made with the real settings; `tests/test_compatibility.py` checks
+    they still decode.
+  - **PNG files** are now the original's chunks, byte for byte and in order,
+    with only the image data replaced and cut into pieces of the original's
+    size. Before, Pillow dropped gamma, color space, background and timestamp
+    chunks. Interlaced PNGs get a warning (Pillow can't write them); animated and
+    cut-off PNGs are refused.
+  - **JPEG files:** restart markers can't be written by `jpeglib`, so files
+    that have them get a warning; cut-off JPEGs are refused. A test checks that
+    no new segments or chunks appear and no tool or library names are added.
+  - **Saving is atomic:** a temporary file next to the target (named after the
+    target, not the tool), moved into place only once complete. A failed save
+    leaves an existing file untouched and nothing behind.
+  - **Commands:** leaving out `-m` and `-f` asks for the message at a prompt (or
+    reads piped input), which keeps it out of the shell's history file. Ctrl+C
+    exits cleanly, short passphrases (under 12 characters) get a note, and
+    over-large images are refused with a clear message.
+  - **Evaluation:** `tools/evaluate.py` reports changes, PSNR, SSIM and three
+    classic detectors (sample pairs analysis, calibrated HCF centre of mass,
+    Fridrich calibration), next to the original and cruder controls.
+    `tests/test_evaluate.py` checks the detectors still catch crude hiding.
+    Results on natural-looking synthetic photos, at the 2% limit:
+
+    | Image | Detector | This tool | Plain (steps 4/5) | Heavy control |
+    |---|---|---|---|---|
+    | 12 MP JPEG q90 | calibration shift | +0.46 pts | +1.45 | +7.27 (5% changed) |
+    | 1600×1200 JPEG q75 | calibration shift | +0.73 | +1.63 | +7.53 (5% changed) |
+    | Full-HD PNG | SPA shift | −0.01 | +0.14 | +1.89 (LSB overwrite) |
+    | Full-HD PNG | HCF shift | +0.05% | +0.69% | +0.62% (LSB overwrite) |
+
+    PSNR at the limit is 64–73 dB, SSIM 0.9997 or higher. Untouched images
+    differ from each other on the calibration score by far more (−12.5 vs +42.9)
+    than this tool shifts it.
+  - **Safe limit kept at 2%.** Classic detectors barely move at that level, but
+    modern machine-learning detectors are stronger and real photos are untested.
+    2% already holds about 7.6 KB in a 12 MP photo.
+  - **Real photos** (tested after step 8c, see below). Left as they are on purpose: file timestamps (a new file normally has a new
+    date), and the PNG compression stream itself, which differs from the
+    original encoder's.
+- [x] **8a. Smarter change costs.** Syndrome-trellis codes (the method used by
+  current research tools) in place of Hamming codes, weighing each spot's cost
+  individually instead of just "busy or not". Done:
+  - `src/stego/costs.py`: what a change of one would cost at each spot. HILL for
+    PNG (a high-pass filter: noisy texture is cheap, smooth areas expensive) and
+    UERD for JPEG (a coefficient's quantization step divided by the energy of its
+    block and the blocks around it). Only the sender computes costs, so they can
+    be improved later without making existing images unreadable.
+  - `src/stego/stc.py`: syndrome-trellis codes (each block influences 7 hidden
+    bits, 32 column values, independent segments of up to 256 bits). Of all the
+    ways to hide the bits, the Viterbi algorithm finds the one whose changes cost
+    least in total. A test checks this by trying every possibility on small cases.
+  - Every value is now a spot: every visible color value of a PNG, and every AC
+    value of a JPEG, zeros included (cost-based JPEG methods such as UERD change
+    zeros too, in busy blocks). Changes are ±1 in a random direction. The step-6
+    rules (checkerboard, busiest blocks) are gone; the costs do their job more
+    finely.
+  - Hiding layout 2 (`src/stego/core.py`): each spot gets a keyed position. The
+    first eighth of the range holds the salt and header, the rest the payload,
+    cut into one block of positions per hidden bit. The sender only examines the
+    cheapest spots it needs, plus those whose lowest bit is 1.
+  - **Old images are still read:** when layout 2 finds nothing, layout 1 is tried
+    (`src/stego/legacy.py`). The step-7 samples still decode, and new samples
+    (`tests/data/sample_v2.*`) pin layout 2. `tools/evaluate.py` can still write
+    layout 1, for comparison.
+  - Capacity is unchanged (2% of usable values). Short messages need more changes
+    than before (108 instead of 58 for 47 bytes in a 12 MP photo), messages near
+    the limit about as many. But the changes sit in the busiest texture and, in
+    JPEGs, mostly at low frequencies, where a change of one is smallest.
+  - Results at the limit: average shift from the original's score over 3–11 runs,
+    with the run-to-run spread in brackets:
+
+    | Image | Detector | Layout 2 (now) | Layout 1 (step 7) | Plain (steps 4/5) |
+    |---|---|---|---|---|
+    | 12 MP JPEG q90 | calibration (pts) | +0.05 (±0.15) | +0.41 (±0.10) | +1.24 (±0.21) |
+    | 1600×1200 JPEG q75 | calibration (pts) | −0.03 (±0.16) | +0.39 (±0.13) | +1.41 (±0.32) |
+    | Full-HD PNG | HCF (%) | +0.01 (±0.06) | +0.04 (±0.08) | +0.62 (±0.13) |
+
+    In JPEGs the calibration shift drops from clearly measurable to within
+    run-to-run noise. In PNGs both layouts were already within noise, and SPA
+    stays within 0.03 points of the original's score for both. PSNR at the limit
+    improves a little for JPEGs (67 instead of 66 dB, 65 instead of 64 dB).
+  - The bigger gain should be against modern machine-learning detectors, which
+    these cost functions were designed against and which this project can't run.
+    The safe limit stays at 2%.
+  - Speed: embedding a short message in a 12 MP JPEG or full-HD PNG takes about
+    2–3 s (7–8 s at the limit), up from about 0.5 s. Extracting takes under 1 s.
+- [x] **8b. Simple GUI.** A window for hiding and reading messages without a
+  terminal: `stego-gui`, or `python -m stego.gui`. Done in `src/stego/gui.py`,
+  with Tkinter (part of Python, so no new dependencies):
+  - Two pages. "Hide a message": choose the image (its safe limit and any notes
+    appear at once), type the message (a counter shows its compressed size against
+    the limit), the passphrase twice, then choose where to save. "Read a message":
+    choose the image, give the passphrase; the message appears in a read-only box,
+    and "Save the message as a file" handles messages that aren't text.
+  - The same checks and texts as the command line (`src/stego/notes.py`, shared
+    by both): every problem is reported before the save dialog opens, the result
+    must keep its format, short passphrases get a note, and the sharing advice is
+    shown after hiding.
+  - Hiding and reading run in the background, so the window stays responsive. It
+    won't close until the work is done, so no file is left half written.
+  - Passphrases are cleared after each use, and a new read clears the previous
+    message from the screen. Nothing is written except the files chosen; Windows'
+    file dialogs do remember recent folders, as for every program.
+  - `tests/test_gui.py` drives the real window (fields, buttons; only the file
+    dialogs are replaced) and is skipped where no display is available.
+- [x] **8c. Public-key mode.** Hide a message for someone's public key, so no
+  passphrase has to be agreed first. Done:
+  - **Keys** (`src/stego/keys.py`): `stego keygen -o my.key` makes an X25519 key
+    pair. The private key file is three lines of text; the key in it is encrypted
+    with ChaCha20-Poly1305 under Argon2id of its own passphrase, with the public
+    key authenticated alongside so it can be shown without the passphrase but not
+    swapped. The file doesn't name this tool. Public keys are shared as `pub1` and
+    58 letters and digits, with a checksum that catches typos and cut-off copies.
+  - **Format** (`src/stego/crypto.py`): the same as passphrase mode, except the
+    first field is the sender's one-time public key (32 bytes, new per message)
+    instead of the salt, and the header and payload keys come from HKDF-SHA256
+    over the X25519 shared secret, bound to both public keys. 70 bytes of overhead
+    instead of 54, so capacity is 16 bytes less.
+  - **The one-time key looks random** (`src/stego/curve.py`). A plain X25519
+    public key doesn't: it always lies in the curve's prime-order subgroup, which
+    anyone can test, and its bits follow the curve's structure. So the key is
+    "dirty" (a random point of small order is added, which the key exchange removes
+    again) and stored as its Elligator 2 representative, which is evenly
+    distributed. The `cryptography` library offers neither, so this is written out
+    with plain integers (a Montgomery ladder) and tested against the library's own
+    X25519: same public keys, same shared secrets.
+  - **Hiding:** layout 2 as for passphrases. The position key comes from the
+    recipient's public key, since the receiver must find the one-time key before
+    anything else. Anyone holding the public key can therefore find the same 54
+    bytes in any image, but in an image with a message they are as random as in
+    one without, so they give nothing away.
+  - **Commands:** `stego embed ... --to pub1...` (or a file containing the key)
+    asks for no passphrase; `stego extract ... --key my.key` asks for the key
+    file's passphrase; `stego pubkey my.key` shows the public key again. The
+    window has a choice of lock on both pages, and a third page for making a key
+    pair and showing or copying a public key.
+  - Pinned by `tests/data/sample.key` (a test key; its passphrase is in the tests)
+    and `sample_key_v2.png` / `.jpg`.
+- [x] **8d. Sturdy mode: surviving re-saving.** An opt-in mode for images that will
+  pass through an app that re-saves them (`--sturdy`, or "Sturdy mode" in the
+  window; reading needs no option). Done in `src/stego/sturdy.py`:
+  - **What survives:** re-saving as a JPEG at quality 70 or more (60 mostly works
+    too), with or without halved color resolution, conversion to another format,
+    and being turned or mirrored (the reader tries all eight ways). **What
+    doesn't:** resizing, cropping, filters, screenshots. Many apps shrink large
+    photos, so the advice after hiding is to test the app first.
+  - **How:** only the brightness, which JPEG always keeps at full resolution in
+    the same 8x8 grid. The 9 coarsest DCT values of each block after its average
+    are spots; a spot carries a bit by sitting in the middle of a band, odd or
+    even. Bands are twice the standard JPEG step at quality 70, so re-saving at
+    70 or better moves a value by at most a quarter of its band. Values already
+    near the middle of a band stay, so smooth areas (where values are 0) don't
+    change at all.
+  - **Spots are measured on the picture as decoded** (colors rounded and kept
+    within 0..255), since that is what an app re-saving the image starts from.
+    Real photos showed why: 98% of the damage in a test re-save came from the 6%
+    of spots in blocks with clipped colors (pure white, black or saturated), whose
+    stored brightness isn't what an app sees. Measured on the decoded picture, and
+    with what decoding leaves over applied again twice, the worst codeword in a
+    20 MP photo's quality-70 re-save went from 28 wrong bytes (of 42 fixable) to 3.
+  - **Error correction** (`src/stego/ecc.py`, Reed-Solomon over GF(256), written
+    out with numpy since no library was added): the salt and header get as many
+    check bytes as data bytes, the payload half as many, in interleaved codewords
+    of up to 255 bytes. The bits go in with the same syndrome-trellis code as
+    normal mode, two spots per bit, so the larger changes land in busy areas.
+  - **Only as many spots as the message needs** are used, in a keyed order, at
+    most 1/8 of them: 200 bytes change about 5,000 values out of millions. That
+    gives about 8 KB in a 12 MP photo (normal mode: tens of KB). Images that are
+    too small, JPEGs already compressed to about quality 80 or lower (their own
+    steps are too coarse to place values precisely), and PNGs with see-through
+    areas are refused with a reason. The window and `stego capacity` show both
+    limits.
+  - **Self-check:** before saving, the result is re-saved in memory at quality 70
+    and 85 and read back; it is refused if any codeword needs more than half of
+    its power to fix bytes.
+  - **Real photos** (the ten from below): the four refused had been re-compressed
+    by websites (steps 40-80% of a band). On the other six, with 200 bytes and at
+    the limit (up to 14.5 KB in 20 MP), every message read back as it was, after
+    re-saving at quality 95, 85, 75, 70 and 60, and after being turned upright as
+    its orientation tag said and re-saved: 84 of 84 checks. Hiding 200 bytes takes
+    0.5-4 s, at the limit up to 13 s (20 MP); reading takes 0.1-4 s.
+  - **Cost:** PSNR 56-68 dB for 200 bytes (largest pixel change 4-5), about 50 dB
+    at the limit (8-11). The classic calibration detector doesn't move for 200
+    bytes and shifts by -0.11 to -0.20 at the limit (it is built for changes of
+    one). A detector built for sturdy mode, which knows its band sizes, can count
+    values sitting in band middles (`tools/evaluate.py`, "band alignment"):
+    compared with the original, 200 bytes stand out at 3-4 standard deviations
+    in 12-20 MP photos and 8-11 in 1-6 MP ones, and at the limit at 40-170. So
+    sturdy mode is for getting a message through an app, not for hiding it from
+    someone who suspects this tool and studies the image.
+  - Pinned by `tests/data/sample_sturdy_v1.jpg`, the same image turned and
+    re-saved at quality 75 (`sample_sturdy_v1_resaved.jpg`), and
+    `sample_key_sturdy_v1.jpg` (for `sample.key`).
+- [x] **Real camera photos.** Ten JPEGs from five camera makes (Apple, Canon,
+  Kodak, Fujifilm, Google Pixel; 1.4 to 20 MP), read only, never changed. Most
+  had been resized or re-saved by websites, so they are real photographs but not
+  all straight from a camera. They showed four problems the synthetic images
+  couldn't, all fixed in `src/stego/carriers/`:
+  - **Camera preview images were dropped.** A Canon photo stored a 526 KB preview
+    after the main image, with an index (MPF) pointing to it. Pillow calls such
+    files MPO, so they were refused; now they open as JPEGs, everything after the
+    main image is kept, and the index is updated for the main image's new size.
+  - **Phone portraits couldn't be read.** Pixel portraits carry depth data in 52
+    metadata segments, and jpeglib fails beyond 50. It now reads a temporary copy
+    without the metadata, which is copied over separately anyway.
+  - **The header layout differed from the camera's.** Many cameras put all their
+    tables in one segment; the encoder writes one per table. The header is now
+    rebuilt in the original's order and grouping.
+  - **Channel numbers differed** (since step 5): the encoder numbers the colour
+    channels 0, 1, 2 where almost every JPEG uses 1, 2, 3. The original's numbers
+    are now kept.
+  - Result: all ten open and round-trip, with a passphrase and with a key. On
+    seven, the whole header is byte for byte the original's; the Canon file
+    differs only in the two index values that must change; the other two are a
+    progressive file and one with restart markers, which already get a warning.
+  - Detectors at the size limit (calibration shift, one run on each of 7 photos):
+    this tool −0.03 on average (±0.19, at most +0.17), layout 1 +0.11 (±0.11),
+    plain embedding +0.81 (±0.26). PSNR 58–67 dB.
+  - Speed: a short message takes 0.4–6 s to hide depending on size, and a message
+    at the limit of an 18 MP photo (53 KB) about 30 s. Reading takes under 3 s.
+
+## Commands
+
+```
+stego-gui                                        (a window for all of the below)
+stego capacity photo.jpg
+stego embed photo.jpg -o out.jpg                 (asks for the message, then the passphrase twice)
+stego extract out.jpg                            (asks for the passphrase, prints the message)
+stego keygen -o my.key                           (a key pair; prints the public key, pub1...)
+stego embed photo.jpg -o out.jpg --to pub1...    (only the key's owner can read it)
+stego extract out.jpg --key my.key               (asks for the key file's passphrase)
+stego embed photo.jpg -o out.jpg --sturdy        (survives re-saving; reading needs no option)
+```
+
+## Limits to know up front
+
+- **Re-compressing the image destroys the message,** unless it was hidden in
+  sturdy mode (step 8d). Most social media and messaging apps re-save uploaded
+  images. Send the image as a file: an email attachment, a cloud link, or "send
+  as document". Sturdy mode survives re-saving at JPEG quality 70 or more, but
+  not resizing or cropping (which many apps also do), holds far less, and is
+  easier to detect.
+- **Fooling the eye is easy; fooling dedicated detection software is harder.**
+  Modern detectors can flag images carrying a lot of hidden data, so the tool
+  caps messages well below the image's maximum. A short text message in a normal
+  phone photo uses a tiny fraction of the space, which is where it's hardest to
+  detect.
+- **The passphrase is what keeps it secure,** not keeping the method secret.

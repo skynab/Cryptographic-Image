@@ -1,0 +1,217 @@
+"""Command-line interface: ``stego capacity | embed | extract | keygen | pubkey``."""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import os
+import sys
+from pathlib import Path
+
+from stego import core, keys, notes
+from stego.carriers import open_carrier
+from stego.errors import StegoError
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="stego",
+        description="Encrypt a message and hide it inside an image.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    cap = sub.add_parser("capacity", help="Show how much text an image can safely hide.")
+    cap.add_argument("image", help="Image to check.")
+
+    emb = sub.add_parser("embed", help="Encrypt a message and hide it in an image.")
+    emb.add_argument("cover", help="Image to hide the message in.")
+    emb.add_argument("-o", "--output", required=True, help="Where to write the new image.")
+    source = emb.add_mutually_exclusive_group()
+    source.add_argument(
+        "-m",
+        "--message",
+        help="Message text. Your shell saves the commands you type, so for anything private leave "
+        "out -m and -f, and type the message at the prompt instead.",
+    )
+    source.add_argument("-f", "--message-file", help="Read the message from this file.")
+    emb.add_argument(
+        "--to",
+        metavar="PUBLIC_KEY",
+        help="Hide the message for this public key (pub1..., or a file that contains it) "
+        "instead of with a passphrase. Only the key's owner can read it.",
+    )
+    emb.add_argument(
+        "--sturdy",
+        action="store_true",
+        help="Hide it so that it survives the image being re-saved at JPEG quality 70 or more, as "
+        "many apps do (but not resizing or cropping). Holds less, changes the image more, and is "
+        "easier for detection software to notice. Reading needs no option.",
+    )
+    emb.add_argument("--force", action="store_true", help="Replace the output file if it exists.")
+
+    ext = sub.add_parser("extract", help="Recover and decrypt a hidden message.")
+    ext.add_argument("image", help="Image that holds the message.")
+    ext.add_argument("-o", "--output", help="Write the message to this file instead of printing it.")
+    ext.add_argument(
+        "--key",
+        metavar="KEY_FILE",
+        help="Read a message hidden for your public key, with this private key file.",
+    )
+    ext.add_argument("--force", action="store_true", help="Replace the output file if it exists.")
+
+    gen = sub.add_parser(
+        "keygen", help="Make a key pair, so others can hide messages for you without a shared passphrase."
+    )
+    gen.add_argument("-o", "--output", required=True, help="Where to save the private key.")
+    gen.add_argument("--force", action="store_true", help="Replace the file if it exists.")
+
+    pub = sub.add_parser("pubkey", help="Show the public key of a private key file.")
+    pub.add_argument("key", help="Private key file.")
+
+    return parser
+
+
+def _ask_passphrase(*, confirm: bool, prompt: str = "Passphrase: ") -> str:
+    passphrase = getpass.getpass(prompt)
+    notes.check_passphrase(passphrase)
+    if confirm:
+        notes.check_passphrase(passphrase, getpass.getpass("Repeat passphrase: "))
+        if len(passphrase) < notes.SHORT_PASSPHRASE:
+            print(f"Note: {notes.SHORT_PASSPHRASE_NOTE}")
+    return passphrase
+
+
+def _read_message(args: argparse.Namespace) -> bytes:
+    if args.message is not None:
+        return args.message.encode("utf-8")
+    if args.message_file is not None:
+        return Path(args.message_file).read_bytes()
+    if not sys.stdin.isatty():  # piped in
+        return sys.stdin.buffer.read()
+    end = "Ctrl+Z, then Enter" if os.name == "nt" else "Ctrl+D"
+    print(f"Type the message. When you're done, press Enter, then {end}:")
+    return sys.stdin.read().removesuffix("\n").encode("utf-8")
+
+
+def _check_output(path: Path, force: bool) -> None:
+    if path.exists() and not force:
+        raise StegoError(f"{path} already exists. Choose another name, or add --force to replace it.")
+
+
+def _print_warnings(carrier) -> None:
+    for warning in carrier.warnings:
+        print(f"Note: {warning}")
+
+
+def _capacity(args: argparse.Namespace) -> int:
+    carrier = open_carrier(args.image)
+    print(f"{args.image}: {carrier.kind} image with {carrier.usable_count:,} usable values.")
+    print(
+        f"It can safely hide a message of up to {core.safe_capacity(carrier):,} bytes "
+        f"({core.safe_capacity(carrier, for_key=True):,} when hiding it for a public key)."
+    )
+    problem = core.sturdy_problem(carrier)
+    if problem:
+        print(f"Sturdy mode (--sturdy) can't be used: {problem}")
+    else:
+        print(
+            f"In sturdy mode (--sturdy), which survives re-saving, up to "
+            f"{core.safe_capacity(carrier, sturdy=True):,} bytes "
+            f"({core.safe_capacity(carrier, for_key=True, sturdy=True):,} for a public key)."
+        )
+    print(notes.COMPRESSION_NOTE)
+    _print_warnings(carrier)
+    return 0
+
+
+def _embed(args: argparse.Namespace) -> int:
+    output = Path(args.output)
+    carrier = open_carrier(args.cover)
+    notes.check_result_type(carrier, output)
+    _check_output(output, args.force)
+    recipient = keys.read_public(args.to) if args.to else None
+    message = _read_message(args)
+    if not message:
+        raise StegoError("The message is empty.")
+    # Before asking for the passphrase, and the warnings too, so there's a chance to pick another image.
+    core.check_fits(carrier, message, for_key=recipient is not None, sturdy=args.sturdy)
+    _print_warnings(carrier)
+
+    if recipient is not None:
+        result = core.hide_for(carrier, message, recipient, sturdy=args.sturdy)
+    else:
+        result = core.hide(carrier, message, _ask_passphrase(confirm=True), sturdy=args.sturdy)
+    carrier.save(output)
+    print(notes.hiding_summary(len(message), output, result, carrier))
+    print(notes.AFTER_HIDING_STURDY if args.sturdy else notes.AFTER_HIDING)
+    return 0
+
+
+def _extract(args: argparse.Namespace) -> int:
+    output = Path(args.output) if args.output else None
+    if output:
+        _check_output(output, args.force)
+    carrier = open_carrier(args.image)
+    if args.key:
+        keys.public_of(args.key)  # a damaged or wrong file is reported before the prompt
+        private_key = keys.load(args.key, _ask_passphrase(confirm=False, prompt="Key file passphrase: "))
+        message = core.reveal_with(carrier, private_key)
+    else:
+        message = core.reveal(carrier, _ask_passphrase(confirm=False))
+
+    if output:
+        output.write_bytes(message)
+        print(f"Saved the {len(message):,}-byte message to {output}.")
+        return 0
+    try:
+        text = message.decode("utf-8")
+    except UnicodeDecodeError:
+        raise StegoError("The message isn't plain text. Use -o to save it to a file.") from None
+    print(text)
+    return 0
+
+
+def _keygen(args: argparse.Namespace) -> int:
+    output = Path(args.output)
+    _check_output(output, args.force)
+    passphrase = _ask_passphrase(confirm=True, prompt="Passphrase for the new key file: ")
+    public = keys.create(output, passphrase)
+    print(
+        f"Saved your private key to {output}. Keep it, and its passphrase, secret: without both, "
+        "messages hidden for you can't be read."
+    )
+    print("Your public key. Give it to anyone who should be able to hide messages for you:")
+    print(public)
+    return 0
+
+
+def _pubkey(args: argparse.Namespace) -> int:
+    print(keys.public_of(args.key))
+    return 0
+
+
+_COMMANDS = {
+    "capacity": _capacity,
+    "embed": _embed,
+    "extract": _extract,
+    "keygen": _keygen,
+    "pubkey": _pubkey,
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return _COMMANDS[args.command](args)
+    except (StegoError, OSError) as error:  # OSError: missing file, no permission, ...
+        print(f"stego: {notes.describe(error)}", file=sys.stderr)
+    except EOFError:  # input closed at a prompt
+        print("\nstego: Nothing was entered.", file=sys.stderr)
+    except KeyboardInterrupt:  # Ctrl+C
+        print("\nstego: Cancelled.", file=sys.stderr)
+        return 130
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
