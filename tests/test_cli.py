@@ -324,3 +324,19 @@ def test_sturdy_problems_are_reported_before_asking_for_a_passphrase(tmp_path, t
     assert main(["embed", str(tmp_path / "web.jpg"), "-o", str(tmp_path / "out.jpg"), "-m", "hi", "--sturdy"]) == 1
     assert "compressed too strongly" in capsys.readouterr().err
     assert not (tmp_path / "out.jpg").exists()
+
+
+def test_any_message_can_be_redirected_to_a_file(cover, tmp_path, type_passphrases, monkeypatch, capsys):
+    # A redirected stdout on Windows writes the old code page, which has no arrows, emoji or Chinese.
+    message = "Arrow → party 🎉 中文"
+    out = tmp_path / "out.png"
+    type_passphrases(PASS, PASS)
+    assert main(["embed", str(cover), "-o", str(out), "-m", message]) == 0
+    capsys.readouterr()
+
+    redirected = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="surrogateescape")
+    monkeypatch.setattr(sys, "stdout", redirected)
+    type_passphrases(PASS)
+    assert main(["extract", str(out)]) == 0
+    redirected.flush()
+    assert redirected.buffer.getvalue().decode("utf-8").replace("\r\n", "\n") == message + "\n"

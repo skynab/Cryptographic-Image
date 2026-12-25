@@ -382,6 +382,11 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
   - The shares come from timing both modes at the limit of a 12 MP photo; the bar
     then stays within about 3% (normal mode) and 8% (sturdy mode) of the time
     actually gone by.
+- [x] **Fix: output sent to a file.** `stego extract out.jpg > message.txt` failed
+  with an error for a message with arrows, emoji or most non-Latin scripts, and any
+  command did for a file name with them: Windows writes redirected output in its
+  old code page. The command line now writes UTF-8 to files and pipes (as Python
+  itself will by default from 3.15); terminals are unchanged.
 - [x] **Real camera photos.** Ten JPEGs from five camera makes (Apple, Canon,
   Kodak, Fujifilm, Google Pixel; 1.4 to 20 MP), read only, never changed. Most
   had been resized or re-saved by websites, so they are real photographs but not

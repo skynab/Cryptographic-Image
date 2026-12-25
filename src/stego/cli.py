@@ -254,7 +254,20 @@ _COMMANDS = {
 }
 
 
+def _utf8_when_redirected() -> None:
+    """Write UTF-8 to a file or pipe. A terminal shows every character as it is, but Windows
+    otherwise writes its old code page, which can't hold most of them (arrows, emoji, most
+    scripts): printing such a message, or a file name with them, would fail."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if not stream.isatty():
+                stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):  # replaced by something else, or closed
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _utf8_when_redirected()
     args = build_parser().parse_args(argv)
     try:
         return _COMMANDS[args.command](args)
