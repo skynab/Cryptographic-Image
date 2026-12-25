@@ -18,7 +18,6 @@ from __future__ import annotations
 import io
 import zlib
 from os import PathLike
-from pathlib import Path
 
 import numpy as np
 from PIL import Image
@@ -41,8 +40,9 @@ class PngCarrier:
     kind = "PNG"
     extensions = (".png",)
     safe_rate = 0.02  # at most 1 hidden bit per 50 visible color values (see JpegCarrier)
+    shrunk_from: tuple[int, int] | None = None  # set by ``open_carrier``
 
-    def __init__(self, path: str | PathLike, image: Image.Image):
+    def __init__(self, data: bytes, image: Image.Image):
         if image.mode not in _COLOR_CHANNELS:
             raise UnsupportedImageError(_unsupported_mode_message(image.mode))
         if "transparency" in image.info:
@@ -55,7 +55,7 @@ class PngCarrier:
         if getattr(image, "is_animated", False):
             raise UnsupportedImageError("Animated PNGs aren't supported.")
         self.mode = image.mode
-        self._original = Path(path).read_bytes()
+        self._original = data
         chunks = _chunks(self._original)
         self.warnings: list[str] = []
         if chunks[0][1][8 + 12] == 1:  # IHDR's interlace byte

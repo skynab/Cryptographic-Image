@@ -27,7 +27,6 @@ nothing has changed, this module's own after that.
 from __future__ import annotations
 
 from os import PathLike
-from pathlib import Path
 
 import io
 import os
@@ -69,15 +68,16 @@ class JpegCarrier:
     # At most 1 hidden bit per 50 non-zero AC values. Kept deliberately low: at this level classic
     # detectors barely move (see tools/evaluate.py), but modern machine-learning ones are stronger.
     safe_rate = 0.02
+    shrunk_from: tuple[int, int] | None = None  # set by ``open_carrier``
 
-    def __init__(self, path: str | PathLike, image: Image.Image):
+    def __init__(self, data: bytes, image: Image.Image):
         if image.mode == "CMYK":
             raise UnsupportedImageError("CMYK JPEGs (made for printing) aren't supported.")
         self.warnings: list[str] = []
         if image.info.get("progressive") or image.info.get("progression"):
             self.warnings.append(_PROGRESSIVE_NOTE)
 
-        self._original = Path(path).read_bytes()
+        self._original = data
         segments, scan_start = _header(self._original)  # also fails early on a damaged file
         # Inside the compressed data a 0xFF byte is always followed by 0x00 or a restart marker,
         # so 0xFF 0xD9 can only be the end-of-image marker. Without it, the file was cut off.

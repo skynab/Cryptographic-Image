@@ -11,15 +11,20 @@ hiding layout 1 used, so images made with it can still be read (``stego.legacy``
 Sturdy mode (``stego.sturdy``) works on the picture as decoded instead: ``rgb`` gives it,
 ``luma_blocks`` the brightness of some of its 8x8 blocks, and ``change_luma`` changes the
 brightness's DCT values.
+
+For sturdy mode, an image can be shrunk as it is opened (``open_carrier(path, fit=...)``), since many
+apps shrink large photos, which erases a sturdy message. ``shrunk_from`` then gives its size before.
 """
 
 from __future__ import annotations
 
+import io
 from os import PathLike
+from pathlib import Path
 from typing import Protocol
 
 import numpy as np
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from stego.carriers.jpeg import JpegCarrier
 from stego.carriers.png import PngCarrier
@@ -32,6 +37,7 @@ class Carrier(Protocol):
     safe_rate: float  # hidden bits per usable value, at most
     warnings: list[str]  # things the user should know about this image before using it
     sturdy_note: str | None  # why sturdy mode can't be used with this image, if it can't
+    shrunk_from: tuple[int, int] | None  # (width, height) before ``open_carrier`` shrank it
 
     @property
     def size(self) -> tuple[int, int]:
@@ -89,18 +95,77 @@ class Carrier(Protocol):
     def save(self, path: str | PathLike) -> None: ...
 
 
-def open_carrier(path: str | PathLike) -> Carrier:
+MIN_FIT = 256  # shrinking to less than this many pixels leaves too little room for sturdy mode
+_SHRUNK_QUALITY = 95  # well above what sturdy mode needs (``stego.sturdy``)
+# Modes the carriers accept. Others aren't shrunk, so the carrier can say why it refuses them.
+_SHRINKABLE = {"JPEG": {"L", "RGB"}, "PNG": {"L", "LA", "RGB", "RGBA"}}
+
+
+def open_carrier(path: str | PathLike, *, fit: int | None = None) -> Carrier:
+    """The image at ``path`` as a carrier. With ``fit``, a larger image is first shrunk so its
+    longer side is at most ``fit`` pixels (``_shrunk``); the result will be that size too."""
+    if fit is not None and fit < MIN_FIT:
+        raise ValueError(f"Images can be shrunk to {MIN_FIT} pixels at the least.")
+    data = Path(path).read_bytes()
+    image = _open(data, path)
+    with image:
+        shrunk = _shrunk(image, fit) if fit is not None else None
+        if shrunk is None:
+            carrier = _carrier(data, image)
+            carrier.shrunk_from = None
+            return carrier
+        before = ImageOps.exif_transpose(image).size
+    with _open(shrunk, path) as image:
+        carrier = _carrier(shrunk, image)
+    carrier.shrunk_from = before
+    return carrier
+
+
+def _open(data: bytes, path: str | PathLike) -> Image.Image:
     try:
-        image = Image.open(path)
+        return Image.open(io.BytesIO(data))
     except UnidentifiedImageError:
         raise UnsupportedImageError(f"{path} isn't an image this tool can read.") from None
     except Image.DecompressionBombError:
         raise UnsupportedImageError(f"{path} is too large to open safely.") from None
-    with image:
-        if image.format == "PNG":
-            return PngCarrier(path, image)
-        # MPO is what Pillow calls a JPEG with more images after the main one (MPF), such as the
-        # preview image many cameras add. The main image is an ordinary JPEG.
-        if image.format in ("JPEG", "MPO"):
-            return JpegCarrier(path, image)
-        raise UnsupportedImageError(f"{image.format} images aren't supported. Use a JPEG or PNG.")
+
+
+def _carrier(data: bytes, image: Image.Image) -> Carrier:
+    if image.format == "PNG":
+        return PngCarrier(data, image)
+    # MPO is what Pillow calls a JPEG with more images after the main one (MPF), such as the
+    # preview image many cameras add. The main image is an ordinary JPEG.
+    if image.format in ("JPEG", "MPO"):
+        return JpegCarrier(data, image)
+    raise UnsupportedImageError(f"{image.format} images aren't supported. Use a JPEG or PNG.")
+
+
+def _shrunk(image: Image.Image, fit: int) -> bytes | None:
+    """The image shrunk so its longer side is at most ``fit`` pixels, as a new file in its own
+    format, or None if it is small enough already (or of a kind the carriers refuse anyway).
+
+    It is turned upright first, as its orientation tag says: apps that shrink photos do that too,
+    and the tag isn't kept. Nor is any other metadata (camera, date, location, preview images)
+    except the color profile: the new file is a new picture, made by resizing (Lanczos) and saving
+    it again, a JPEG at quality 95 and a PNG losslessly.
+    """
+    kind = "JPEG" if image.format in ("JPEG", "MPO") else image.format
+    if image.mode not in _SHRINKABLE.get(kind, ()):
+        return None
+    if kind == "PNG" and ("transparency" in image.info or getattr(image, "is_animated", False)):
+        return None
+    upright = ImageOps.exif_transpose(image)
+    width, height = upright.size
+    if max(width, height) <= fit:
+        return None
+    scale = fit / max(width, height)
+    size = (max(1, round(width * scale)), max(1, round(height * scale)))
+    resized = upright.resize(size, Image.Resampling.LANCZOS)
+    encoded = io.BytesIO()
+    profile = image.info.get("icc_profile")
+    extra = {"icc_profile": profile} if profile else {}
+    if kind == "JPEG":
+        resized.save(encoded, format="JPEG", quality=_SHRUNK_QUALITY, **extra)
+    else:
+        resized.save(encoded, format="PNG", **extra)
+    return encoded.getvalue()

@@ -46,15 +46,19 @@ original image afterwards so the two can never be compared.
 If the image has to pass through an app that re-saves it, hide the message in sturdy
 mode instead (`--sturdy`, or *Sturdy mode* in the window). It then survives being
 re-saved as a JPEG at quality 70 or more, even in another format or turned upright,
-but not being resized or cropped. Many apps also shrink large photos, so send the
-image to yourself through the app first and check that the message can still be read.
-Sturdy mode holds much less (about 8 KB in a 12-megapixel photo), changes the image
-more, and is easier for detection software to notice. It needs a photo straight from a
-camera or phone, or a PNG: not a JPEG that was already compressed strongly. Reading
+but not being resized or cropped. Many apps also shrink large photos: `--fit 1600`
+shrinks the photo first so its longer side is at most 1600 pixels (use the app's size
+or less), and the result keeps its color profile but none of the camera's other
+details, such as the date and place. Send the image to yourself through the app first
+and check that the message can still be read. Sturdy mode holds much less (about 8 KB
+in a 12-megapixel photo, 1.3 KB at 1600 × 1200), changes the image more, and is easier
+for detection software to notice. Unless it is shrunk, it needs a photo straight from
+a camera or phone, or a PNG: not a JPEG that was already compressed strongly. Reading
 needs no option:
 
 ```powershell
 stego embed photo.jpg -o out.jpg --sturdy          # works with --to as well
+stego embed photo.jpg -o out.jpg --sturdy --fit 1600
 stego extract resaved.jpg                         # the same as for any other image
 ```
 

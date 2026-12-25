@@ -301,3 +301,36 @@ def test_sturdy_mode_says_why_it_cant_be_used(app, cover, monkeypatch):
     monkeypatch.setattr(gui.filedialog, "asksaveasfilename", lambda **_: pytest.fail("asked where to save"))
     page.hide_button.invoke()
     assert "too small" in status(page)
+
+
+def test_sturdy_mode_can_shrink_the_image_first(app, tmp_path, monkeypatch, fast_kdf):
+    photo = tmp_path / "photo.jpg"
+    natural_like((2000, 1500), seed=5).save(photo, quality=95)
+    page = fill_hide_page(app, monkeypatch, photo)
+    page.sturdy_check.invoke()
+    assert "up to 2,122 bytes" in page.cover_info.cget("text")
+    page.fit.set("1024")
+    page.shrink_check.invoke()
+    shrinking = "up to 508 bytes. It will be shrunk from 2,000 × 1,500 to 1,024 × 768 pixels."
+    assert shrinking in page.cover_info.cget("text")
+    page.fit.set("tiny")
+    page.refresh_cover()
+    assert "at least 256" in page.cover_info.cget("text")
+    page.fit.set("4000")
+    page.refresh_cover()
+    assert "no larger than 4,000 pixels already" in page.cover_info.cget("text")
+
+    page.fit.set("1024")
+    out = tmp_path / "out.jpg"
+    choose(monkeypatch, out)
+    page.hide_button.invoke()
+    finish(app)
+    assert status(page).startswith("Shrank the image from 2,000 × 1,500 to 1,024 × 768 pixels. Hid 48")
+    with Image.open(out) as image:
+        assert image.size == (1024, 768)
+        image.save(tmp_path / "resaved.jpg", quality=75)
+    assert core.reveal(open_carrier(tmp_path / "resaved.jpg"), PASS, params=fast_kdf) == MESSAGE.encode()
+
+    page.sturdy_check.invoke()  # shrinking only happens in sturdy mode
+    info = page.cover_info.cget("text")
+    assert "It can safely hide up to" in info and "shrunk" not in info

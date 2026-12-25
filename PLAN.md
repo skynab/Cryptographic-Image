@@ -334,6 +334,26 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
   - Pinned by `tests/data/sample_sturdy_v1.jpg`, the same image turned and
     re-saved at quality 75 (`sample_sturdy_v1_resaved.jpg`), and
     `sample_key_sturdy_v1.jpg` (for `sample.key`).
+- [x] **8e. Shrinking to fit an app.** Many apps shrink large photos, which erases
+  a sturdy message. `--fit 1600` (with `--sturdy`; in the window, "Shrink it
+  first, to at most ... pixels") shrinks the image first so its longer side is
+  at most that, so an app that keeps photos up to that size has no reason to
+  resize it. Done in `open_carrier` (`src/stego/carriers/__init__.py`):
+  - The photo is turned upright as its orientation tag says (as apps do), resized
+    with a Lanczos filter, and saved again in memory: a JPEG at quality 95, a PNG
+    losslessly. No copy is written to disk.
+  - The new picture keeps the color profile but no other metadata: not the
+    camera, date or location, nor preview images. An image that is no larger
+    than the size given is left exactly as it is, metadata included.
+  - `stego capacity photo.jpg --fit 1600` shows the limits as shrunk; the window
+    shows them as soon as the box is ticked, and says what the result's size will
+    be. 1600 × 1200 holds about 1.3 KB in sturdy mode.
+  - Real photos, shrunk to 1600 pixels with 200 bytes hidden: all ten work, even
+    the four sturdy mode refused at full size (re-saving at quality 95 gives them
+    fine steps again). Each survived an app shrinking to 1600 and re-saving at 85
+    or 70, and one keeping up to 2048 and re-saving at 75. An app shrinking to
+    1280 erased it, as expected: the size has to be the app's or smaller.
+    Shrinking takes up to 1 s, hiding about 1 s.
 - [x] **Real camera photos.** Ten JPEGs from five camera makes (Apple, Canon,
   Kodak, Fujifilm, Google Pixel; 1.4 to 20 MP), read only, never changed. Most
   had been resized or re-saved by websites, so they are real photographs but not
@@ -373,6 +393,7 @@ stego keygen -o my.key                           (a key pair; prints the public 
 stego embed photo.jpg -o out.jpg --to pub1...    (only the key's owner can read it)
 stego extract out.jpg --key my.key               (asks for the key file's passphrase)
 stego embed photo.jpg -o out.jpg --sturdy        (survives re-saving; reading needs no option)
+stego embed photo.jpg -o out.jpg --sturdy --fit 1600   (shrinks it first, for apps that shrink photos)
 ```
 
 ## Limits to know up front

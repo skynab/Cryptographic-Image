@@ -249,6 +249,8 @@ class _Cover:
     warnings: list[str]
     limits: dict[tuple[bool, bool], int]  # by (for a public key, sturdy mode)
     sturdy_problem: str | None
+    fit: int | None  # what it was shrunk to fit, if anything
+    shrinking: str | None  # how it will be shrunk, if it will be
 
 
 class HidePage(_Page):
@@ -258,6 +260,8 @@ class HidePage(_Page):
         self.lock = tk.StringVar(value="passphrase")
         self.recipient = tk.StringVar()
         self.sturdy = tk.BooleanVar(value=False)
+        self.shrink = tk.BooleanVar(value=False)
+        self.fit = tk.StringVar(value="1600")
         self._cover: _Cover | None = None
         self._pending_size = None
 
@@ -288,12 +292,27 @@ class HidePage(_Page):
             self._note(text="Only the owner of the matching private key can read the message. "
                        "Paste their public key (it starts with pub1) or take it from a file they sent.")
         self.sturdy_check = ttk.Checkbutton(
-            self.frame, text="Sturdy mode: survive re-saving", variable=self.sturdy, command=self._lock_changed
+            self.frame,
+            text="Sturdy mode: survive re-saving",
+            variable=self.sturdy,
+            command=self._sturdy_changed,
         )
         row = self._next_row()
         self._place(self.sturdy_check, row=row, column=1, columnspan=2, sticky="w", padx=(_PAD, 0))
         with self._group() as self._sturdy_widgets:
             self._note(text=notes.STURDY)
+            holder = ttk.Frame(self.frame)
+            self._place(holder, row=self._next_row(), column=1, columnspan=2, sticky="w", padx=(_PAD, 0))
+            self.shrink_check = ttk.Checkbutton(
+                holder, text="Shrink it first, to at most", variable=self.shrink, command=self.refresh_cover
+            )
+            self.shrink_check.pack(side="left")
+            self.fit_entry = ttk.Entry(holder, textvariable=self.fit, width=6)
+            self.fit_entry.pack(side="left", padx=(0, _PAD // 2))
+            self.fit_entry.bind("<Return>", lambda _: self.refresh_cover())
+            self.fit_entry.bind("<FocusOut>", lambda _: self.refresh_cover())
+            ttk.Label(holder, text="pixels on the longer side").pack(side="left")
+            self._note(text=notes.SHRINKING)
         self.hide_button = self._action_row("Hide and save as…", self.hide_message)
         self._status_rows()
         self._lock_changed()
@@ -322,7 +341,8 @@ class HidePage(_Page):
         path = self.cover.get().strip()
         if path:
             try:
-                carrier = open_carrier(path)
+                fit = self._fit()
+                carrier = open_carrier(path, fit=fit)
             except (StegoError, OSError) as error:
                 self.cover_info.configure(text=notes.describe(error), foreground=_ERROR)
                 self._update_size()
@@ -332,9 +352,28 @@ class HidePage(_Page):
                 for for_key in (False, True)
                 for sturdy in (False, True)
             }
-            self._cover = _Cover(carrier.kind, list(carrier.warnings), limits, core.sturdy_problem(carrier))
+            self._cover = _Cover(
+                carrier.kind,
+                list(carrier.warnings),
+                limits,
+                core.sturdy_problem(carrier),
+                fit,
+                notes.shrink_summary(carrier, ahead=True),
+            )
         self._describe_cover()
         self._update_size()
+
+    def _fit(self) -> int | None:
+        """The size to shrink the image to, if it is to be shrunk. Raises StegoError if the size
+        isn't a usable number."""
+        if not (self.sturdy.get() and self.shrink.get()):
+            return None
+        return notes.parse_fit(self.fit.get())
+
+    def _sturdy_changed(self) -> None:
+        if self.shrink.get():  # shrinking is only done in sturdy mode
+            self.refresh_cover()
+        self._lock_changed()
 
     def _lock_changed(self) -> None:
         self._show_group(self._passphrase_widgets, not self.for_key)
@@ -361,6 +400,10 @@ class HidePage(_Page):
             lines, color = [f"{cover.kind} image. Sturdy mode can't be used: {cover.sturdy_problem}"], _ERROR
         else:
             lines = [f"{cover.kind} image. In sturdy mode it can hide up to {self._limit:,} bytes."]
+            if cover.shrinking:
+                lines[0] += f" {cover.shrinking}"
+            elif cover.fit is not None:
+                lines[0] += f" It is no larger than {cover.fit:,} pixels already, so it keeps its size."
         lines += [f"Note: {warning}" for warning in cover.warnings]
         self.cover_info.configure(text="\n".join(lines), foreground=color)
 
@@ -396,7 +439,7 @@ class HidePage(_Page):
             cover = Path(self.cover.get().strip())
             if not cover.name:
                 raise StegoError("Choose the image to hide the message in.")
-            carrier = open_carrier(cover)
+            carrier = open_carrier(cover, fit=self._fit())
             if not message:
                 raise StegoError("The message is empty.")
             if self.for_key:
@@ -440,6 +483,8 @@ class HidePage(_Page):
             self.passphrase.set("")
             self.repeat.set("")
             summary = notes.hiding_summary(len(message), output, result, carrier)
+            if shrunk := notes.shrink_summary(carrier):
+                summary = f"{shrunk} {summary}"
             if recipient is not None:
                 summary += " Only the owner of the private key for that public key can read it."
             self.set_status(f"{summary}\n\n{notes.AFTER_HIDING_STURDY if sturdy else notes.AFTER_HIDING}")

@@ -22,6 +22,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     cap = sub.add_parser("capacity", help="Show how much text an image can safely hide.")
     cap.add_argument("image", help="Image to check.")
+    cap.add_argument("--fit", metavar="PIXELS", type=_fit, help="Check it as shrunk by --fit (see embed).")
 
     emb = sub.add_parser("embed", help="Encrypt a message and hide it in an image.")
     emb.add_argument("cover", help="Image to hide the message in.")
@@ -47,6 +48,15 @@ def build_parser() -> argparse.ArgumentParser:
         "many apps do (but not resizing or cropping). Holds less, changes the image more, and is "
         "easier for detection software to notice. Reading needs no option.",
     )
+    emb.add_argument(
+        "--fit",
+        metavar="PIXELS",
+        type=_fit,
+        help="With --sturdy: first shrink the image so its longer side is at most this many pixels, "
+        "for apps that shrink larger photos (which erases the message). The result is then that "
+        "size, and keeps the color profile but none of the camera's other details, such as the "
+        "date and place it was taken.",
+    )
     emb.add_argument("--force", action="store_true", help="Replace the output file if it exists.")
 
     ext = sub.add_parser("extract", help="Recover and decrypt a hidden message.")
@@ -69,6 +79,13 @@ def build_parser() -> argparse.ArgumentParser:
     pub.add_argument("key", help="Private key file.")
 
     return parser
+
+
+def _fit(text: str) -> int:
+    try:
+        return notes.parse_fit(text)
+    except StegoError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
 
 
 def _ask_passphrase(*, confirm: bool, prompt: str = "Passphrase: ") -> str:
@@ -104,7 +121,9 @@ def _print_warnings(carrier) -> None:
 
 
 def _capacity(args: argparse.Namespace) -> int:
-    carrier = open_carrier(args.image)
+    carrier = open_carrier(args.image, fit=args.fit)
+    if summary := notes.shrink_summary(carrier):
+        print(f"{summary} As shrunk:")
     print(f"{args.image}: {carrier.kind} image with {carrier.usable_count:,} usable values.")
     print(
         f"It can safely hide a message of up to {core.safe_capacity(carrier):,} bytes "
@@ -126,7 +145,12 @@ def _capacity(args: argparse.Namespace) -> int:
 
 def _embed(args: argparse.Namespace) -> int:
     output = Path(args.output)
-    carrier = open_carrier(args.cover)
+    if args.fit is not None and not args.sturdy:
+        raise StegoError(
+            "--fit is for sturdy mode (add --sturdy): a message hidden the normal way doesn't survive "
+            "an app re-saving the image anyway, whatever its size."
+        )
+    carrier = open_carrier(args.cover, fit=args.fit)
     notes.check_result_type(carrier, output)
     _check_output(output, args.force)
     recipient = keys.read_public(args.to) if args.to else None
@@ -135,6 +159,8 @@ def _embed(args: argparse.Namespace) -> int:
         raise StegoError("The message is empty.")
     # Before asking for the passphrase, and the warnings too, so there's a chance to pick another image.
     core.check_fits(carrier, message, for_key=recipient is not None, sturdy=args.sturdy)
+    if summary := notes.shrink_summary(carrier):
+        print(summary)
     _print_warnings(carrier)
 
     if recipient is not None:

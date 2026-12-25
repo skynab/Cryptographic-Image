@@ -5,6 +5,7 @@ from __future__ import annotations
 from os import PathLike
 from pathlib import Path
 
+from stego.carriers import MIN_FIT
 from stego.errors import StegoError
 
 AFTER_HIDING = (
@@ -14,10 +15,17 @@ AFTER_HIDING = (
 )
 AFTER_HIDING_STURDY = (
     "The message should survive the image being re-saved as a JPEG at quality 70 or more, but not "
-    "being resized, cropped or edited. Many apps shrink large photos, which erases it: before "
-    "relying on an app, send the image to yourself through it and check that it can still be read.\n"
+    "being resized, cropped or edited. Many apps shrink large photos, which erases it, unless the "
+    "image was shrunk first to a size the app keeps. Before relying on an app, send the image to "
+    "yourself through it and check that it can still be read.\n"
     "Delete the original image, so the two can never be compared."
 )
+SHRINKING = (
+    "Many apps shrink large photos, which erases a sturdy message. Shrinking the image first, to "
+    "a size the app keeps, avoids that. The result is then that size, and keeps the color profile "
+    "but none of the camera's other details (such as the date and place it was taken)."
+)
+FIT_PROBLEM = f"Give the size to shrink to as a whole number of pixels, at least {MIN_FIT}."
 STURDY = (
     "Sturdy mode survives the image being re-saved at JPEG quality 70 or more (as many apps do), "
     "but not resizing or cropping. It holds less, changes the image more, and is easier for "
@@ -37,6 +45,26 @@ def check_passphrase(passphrase: str, repeated: str | None = None) -> None:
         raise StegoError("The passphrase must not be empty.")
     if repeated is not None and repeated != passphrase:
         raise StegoError("The two passphrases don't match.")
+
+
+def parse_fit(text: str) -> int:
+    """The size to shrink to, from what was typed."""
+    try:
+        fit = int(text.strip().replace(",", ""))
+    except ValueError:
+        raise StegoError(FIT_PROBLEM) from None
+    if fit < MIN_FIT:
+        raise StegoError(FIT_PROBLEM)
+    return fit
+
+
+def shrink_summary(carrier, *, ahead: bool = False) -> str | None:
+    """What shrinking did to the image (or, ``ahead`` of hiding, will do), if it was shrunk."""
+    if carrier.shrunk_from is None:
+        return None
+    (width, height), (now_height, now_width) = carrier.shrunk_from, carrier.size
+    sizes = f"from {width:,} × {height:,} to {now_width:,} × {now_height:,} pixels"
+    return f"It will be shrunk {sizes}." if ahead else f"Shrank the image {sizes}."
 
 
 def check_result_type(carrier, path: str | PathLike) -> None:
