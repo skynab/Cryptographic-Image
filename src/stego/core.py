@@ -23,6 +23,9 @@ Public-key mode (``hide_for``, ``reveal_with``) is the same, except that the pos
 from the recipient's public key and the first region holds the one-time key and header (54 bytes).
 
 Images made with layout 1 (before syndrome-trellis codes) are still read: ``stego.legacy``.
+
+Sturdy mode (``sturdy=True``) hides the same packed bytes in a coarser way that survives the image
+being re-saved: ``stego.sturdy``. Reading tries normal mode first, then sturdy mode.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from stego import legacy, stc
+from stego import sturdy as sturdy_mode
 from stego.carriers import Carrier
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
@@ -43,6 +47,7 @@ from stego.crypto import (
     KEY_SIZE,
     OVERHEAD,
     SALT_SIZE,
+    TAG_SIZE,
     KdfParams,
     derive_position_key,
     key_position_key,
@@ -52,7 +57,7 @@ from stego.crypto import (
     unpack_from,
     unpack_with,
 )
-from stego.errors import CapacityError, NotFoundError
+from stego.errors import CapacityError, NotFoundError, UnsupportedImageError
 from stego.positions import KeyedShuffle, bits_to_bytes, bytes_to_bits
 
 PREFIX_SIZE = SALT_SIZE + HEADER_SIZE  # the part read before the payload's size is known
@@ -71,11 +76,16 @@ _CANDIDATES_PER_CELL = 12
 class HideResult:
     hidden_bytes: int  # bytes written into the image, after compression and encryption
     values_changed: int  # spots whose value actually had to change
+    sturdy: bool = False  # hidden in sturdy mode, where values change by more than one
 
 
-def safe_capacity(carrier: Carrier, *, for_key: bool = False) -> int:
+def safe_capacity(carrier: Carrier, *, for_key: bool = False, sturdy: bool = False) -> int:
     """The largest message (after compression) that fits within the carrier's safe limit,
-    hidden with a passphrase, or for a public key if ``for_key`` (16 bytes less)."""
+    hidden with a passphrase, or for a public key if ``for_key`` (16 bytes less). With ``sturdy``,
+    the limit for sturdy mode (0 if it can't be used, ``sturdy_problem`` says why)."""
+    if sturdy:
+        prefix = KEY_PREFIX_SIZE if for_key else PREFIX_SIZE
+        return sturdy_mode.capacity(carrier, prefix_size=prefix, tag_size=TAG_SIZE)
     prefix, overhead = (KEY_PREFIX_SIZE, KEY_OVERHEAD) if for_key else (PREFIX_SIZE, OVERHEAD)
     by_safety = int(carrier.usable_count * carrier.safe_rate) // 8
     spots = carrier.spot_count
@@ -86,9 +96,22 @@ def safe_capacity(carrier: Carrier, *, for_key: bool = False) -> int:
     return max(0, min(by_safety, by_room) - overhead)
 
 
-def check_fits(carrier: Carrier, message: bytes, *, for_key: bool = False) -> None:
+def sturdy_problem(carrier: Carrier) -> str | None:
+    """Why sturdy mode can't be used with this image, if it can't."""
+    return sturdy_mode.problem(carrier)
+
+
+def check_fits(carrier: Carrier, message: bytes, *, for_key: bool = False, sturdy: bool = False) -> None:
+    if sturdy and (reason := sturdy_problem(carrier)):
+        raise UnsupportedImageError(reason)
     needed = packed_size(message, for_key=for_key) - (KEY_OVERHEAD if for_key else OVERHEAD)
-    limit = safe_capacity(carrier, for_key=for_key)
+    limit = safe_capacity(carrier, for_key=for_key, sturdy=sturdy)
+    if sturdy and needed > limit:
+        raise CapacityError(
+            f"This message is too big for sturdy mode in this image. After compression it needs "
+            f"{needed:,} bytes, but the image can hold {limit:,} in sturdy mode. "
+            "Use a larger image, a shorter message, or normal mode."
+        )
     if needed > limit:
         raise CapacityError(
             f"This message is too big for this image. After compression it needs {needed:,} bytes, "
@@ -104,22 +127,33 @@ def hide(
     *,
     params: KdfParams = DEFAULT_KDF,
     rng: np.random.Generator | None = None,
+    sturdy: bool = False,
 ) -> HideResult:
-    check_fits(carrier, message)
+    check_fits(carrier, message, sturdy=sturdy)
     packed = pack(message, passphrase, params=params)
-    return _hide(carrier, packed, derive_position_key(passphrase, params), PREFIX_SIZE, rng)
+    return _hide(carrier, packed, derive_position_key(passphrase, params), PREFIX_SIZE, rng, sturdy)
 
 
 def hide_for(
-    carrier: Carrier, message: bytes, recipient: bytes, *, rng: np.random.Generator | None = None
+    carrier: Carrier,
+    message: bytes,
+    recipient: bytes,
+    *,
+    rng: np.random.Generator | None = None,
+    sturdy: bool = False,
 ) -> HideResult:
     """Hide ``message`` for whoever holds the private key of the public key ``recipient``."""
-    check_fits(carrier, message, for_key=True)
+    check_fits(carrier, message, for_key=True, sturdy=sturdy)
     packed = pack_for(message, recipient)
-    return _hide(carrier, packed, key_position_key(recipient), KEY_PREFIX_SIZE, rng)
+    return _hide(carrier, packed, key_position_key(recipient), KEY_PREFIX_SIZE, rng, sturdy)
 
 
-def _hide(carrier: Carrier, packed: bytes, position_key: bytes, prefix_size: int, rng) -> HideResult:
+def _hide(
+    carrier: Carrier, packed: bytes, position_key: bytes, prefix_size: int, rng, sturdy: bool = False
+) -> HideResult:
+    if sturdy:
+        changed = sturdy_mode.hide(carrier, packed, position_key, prefix_size, rng or np.random.default_rng())
+        return HideResult(hidden_bytes=len(packed), values_changed=changed, sturdy=True)
     shuffle = _shuffle(position_key, carrier.spot_count)
     size = shuffle.range_size
     payload_bits = 8 * (len(packed) - prefix_size)
@@ -147,8 +181,14 @@ def reveal(carrier: Carrier, passphrase: str, *, params: KdfParams = DEFAULT_KDF
         return unpack_from(reader.read, passphrase, params=params)
     except NotFoundError:
         pass
-    # Made with layout 1, made for another passphrase, or not hiding anything at all.
-    return legacy.reveal(lsbs, carrier.legacy_spots(), position_key, passphrase, params)
+    try:
+        return legacy.reveal(lsbs, carrier.legacy_spots(), position_key, passphrase, params)
+    except NotFoundError:
+        pass
+    # Sturdy mode, made for another passphrase, or not hiding anything at all.
+    return sturdy_mode.reveal(
+        carrier, position_key, PREFIX_SIZE, lambda read: unpack_from(read, passphrase, params=params)
+    )
 
 
 def reveal_with(carrier: Carrier, private_key: X25519PrivateKey) -> bytes:
@@ -156,7 +196,13 @@ def reveal_with(carrier: Carrier, private_key: X25519PrivateKey) -> bytes:
     public = private_key.public_key().public_bytes_raw()
     lsbs = carrier.lsbs()
     reader = _Reader(lsbs, _shuffle(key_position_key(public), len(lsbs)), KEY_PREFIX_SIZE)
-    return unpack_with(reader.read, private_key)
+    try:
+        return unpack_with(reader.read, private_key)
+    except NotFoundError:
+        pass
+    return sturdy_mode.reveal(
+        carrier, key_position_key(public), KEY_PREFIX_SIZE, lambda read: unpack_with(read, private_key)
+    )
 
 
 @dataclass(frozen=True)

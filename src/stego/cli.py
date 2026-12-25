@@ -40,6 +40,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Hide the message for this public key (pub1..., or a file that contains it) "
         "instead of with a passphrase. Only the key's owner can read it.",
     )
+    emb.add_argument(
+        "--sturdy",
+        action="store_true",
+        help="Hide it so that it survives the image being re-saved at JPEG quality 70 or more, as "
+        "many apps do (but not resizing or cropping). Holds less, changes the image more, and is "
+        "easier for detection software to notice. Reading needs no option.",
+    )
     emb.add_argument("--force", action="store_true", help="Replace the output file if it exists.")
 
     ext = sub.add_parser("extract", help="Recover and decrypt a hidden message.")
@@ -103,6 +110,15 @@ def _capacity(args: argparse.Namespace) -> int:
         f"It can safely hide a message of up to {core.safe_capacity(carrier):,} bytes "
         f"({core.safe_capacity(carrier, for_key=True):,} when hiding it for a public key)."
     )
+    problem = core.sturdy_problem(carrier)
+    if problem:
+        print(f"Sturdy mode (--sturdy) can't be used: {problem}")
+    else:
+        print(
+            f"In sturdy mode (--sturdy), which survives re-saving, up to "
+            f"{core.safe_capacity(carrier, sturdy=True):,} bytes "
+            f"({core.safe_capacity(carrier, for_key=True, sturdy=True):,} for a public key)."
+        )
     print(notes.COMPRESSION_NOTE)
     _print_warnings(carrier)
     return 0
@@ -117,16 +133,17 @@ def _embed(args: argparse.Namespace) -> int:
     message = _read_message(args)
     if not message:
         raise StegoError("The message is empty.")
-    core.check_fits(carrier, message, for_key=recipient is not None)  # before asking for the passphrase
-    _print_warnings(carrier)  # also before, so there's a chance to pick another image
+    # Before asking for the passphrase, and the warnings too, so there's a chance to pick another image.
+    core.check_fits(carrier, message, for_key=recipient is not None, sturdy=args.sturdy)
+    _print_warnings(carrier)
 
     if recipient is not None:
-        result = core.hide_for(carrier, message, recipient)
+        result = core.hide_for(carrier, message, recipient, sturdy=args.sturdy)
     else:
-        result = core.hide(carrier, message, _ask_passphrase(confirm=True))
+        result = core.hide(carrier, message, _ask_passphrase(confirm=True), sturdy=args.sturdy)
     carrier.save(output)
     print(notes.hiding_summary(len(message), output, result, carrier))
-    print(notes.AFTER_HIDING)
+    print(notes.AFTER_HIDING_STURDY if args.sturdy else notes.AFTER_HIDING)
     return 0
 
 

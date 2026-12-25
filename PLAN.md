@@ -279,8 +279,61 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
     pair and showing or copying a public key.
   - Pinned by `tests/data/sample.key` (a test key; its passphrase is in the tests)
     and `sample_key_v2.png` / `.jpg`.
-- [ ] **8. Other optional extras.** Error correction so messages can survive
-  mild re-compression.
+- [x] **8d. Sturdy mode: surviving re-saving.** An opt-in mode for images that will
+  pass through an app that re-saves them (`--sturdy`, or "Sturdy mode" in the
+  window; reading needs no option). Done in `src/stego/sturdy.py`:
+  - **What survives:** re-saving as a JPEG at quality 70 or more (60 mostly works
+    too), with or without halved color resolution, conversion to another format,
+    and being turned or mirrored (the reader tries all eight ways). **What
+    doesn't:** resizing, cropping, filters, screenshots. Many apps shrink large
+    photos, so the advice after hiding is to test the app first.
+  - **How:** only the brightness, which JPEG always keeps at full resolution in
+    the same 8x8 grid. The 9 coarsest DCT values of each block after its average
+    are spots; a spot carries a bit by sitting in the middle of a band, odd or
+    even. Bands are twice the standard JPEG step at quality 70, so re-saving at
+    70 or better moves a value by at most a quarter of its band. Values already
+    near the middle of a band stay, so smooth areas (where values are 0) don't
+    change at all.
+  - **Spots are measured on the picture as decoded** (colors rounded and kept
+    within 0..255), since that is what an app re-saving the image starts from.
+    Real photos showed why: 98% of the damage in a test re-save came from the 6%
+    of spots in blocks with clipped colors (pure white, black or saturated), whose
+    stored brightness isn't what an app sees. Measured on the decoded picture, and
+    with what decoding leaves over applied again twice, the worst codeword in a
+    20 MP photo's quality-70 re-save went from 28 wrong bytes (of 42 fixable) to 3.
+  - **Error correction** (`src/stego/ecc.py`, Reed-Solomon over GF(256), written
+    out with numpy since no library was added): the salt and header get as many
+    check bytes as data bytes, the payload half as many, in interleaved codewords
+    of up to 255 bytes. The bits go in with the same syndrome-trellis code as
+    normal mode, two spots per bit, so the larger changes land in busy areas.
+  - **Only as many spots as the message needs** are used, in a keyed order, at
+    most 1/8 of them: 200 bytes change about 5,000 values out of millions. That
+    gives about 8 KB in a 12 MP photo (normal mode: tens of KB). Images that are
+    too small, JPEGs already compressed to about quality 80 or lower (their own
+    steps are too coarse to place values precisely), and PNGs with see-through
+    areas are refused with a reason. The window and `stego capacity` show both
+    limits.
+  - **Self-check:** before saving, the result is re-saved in memory at quality 70
+    and 85 and read back; it is refused if any codeword needs more than half of
+    its power to fix bytes.
+  - **Real photos** (the ten from below): the four refused had been re-compressed
+    by websites (steps 40-80% of a band). On the other six, with 200 bytes and at
+    the limit (up to 14.5 KB in 20 MP), every message read back as it was, after
+    re-saving at quality 95, 85, 75, 70 and 60, and after being turned upright as
+    its orientation tag said and re-saved: 84 of 84 checks. Hiding 200 bytes takes
+    0.5-4 s, at the limit up to 13 s (20 MP); reading takes 0.1-4 s.
+  - **Cost:** PSNR 56-68 dB for 200 bytes (largest pixel change 4-5), about 50 dB
+    at the limit (8-11). The classic calibration detector doesn't move for 200
+    bytes and shifts by -0.11 to -0.20 at the limit (it is built for changes of
+    one). A detector built for sturdy mode, which knows its band sizes, can count
+    values sitting in band middles (`tools/evaluate.py`, "band alignment"):
+    compared with the original, 200 bytes stand out at 3-4 standard deviations
+    in 12-20 MP photos and 8-11 in 1-6 MP ones, and at the limit at 40-170. So
+    sturdy mode is for getting a message through an app, not for hiding it from
+    someone who suspects this tool and studies the image.
+  - Pinned by `tests/data/sample_sturdy_v1.jpg`, the same image turned and
+    re-saved at quality 75 (`sample_sturdy_v1_resaved.jpg`), and
+    `sample_key_sturdy_v1.jpg` (for `sample.key`).
 - [x] **Real camera photos.** Ten JPEGs from five camera makes (Apple, Canon,
   Kodak, Fujifilm, Google Pixel; 1.4 to 20 MP), read only, never changed. Most
   had been resized or re-saved by websites, so they are real photographs but not
@@ -319,14 +372,17 @@ stego extract out.jpg                            (asks for the passphrase, print
 stego keygen -o my.key                           (a key pair; prints the public key, pub1...)
 stego embed photo.jpg -o out.jpg --to pub1...    (only the key's owner can read it)
 stego extract out.jpg --key my.key               (asks for the key file's passphrase)
+stego embed photo.jpg -o out.jpg --sturdy        (survives re-saving; reading needs no option)
 ```
 
 ## Limits to know up front
 
-- **Re-compressing the image destroys the message.** Most social media and
-  messaging apps re-save uploaded images. Send the image as a file: an email
-  attachment, a cloud link, or "send as document". Surviving re-compression is
-  possible (step 8) but cuts capacity by a lot.
+- **Re-compressing the image destroys the message,** unless it was hidden in
+  sturdy mode (step 8d). Most social media and messaging apps re-save uploaded
+  images. Send the image as a file: an email attachment, a cloud link, or "send
+  as document". Sturdy mode survives re-saving at JPEG quality 70 or more, but
+  not resizing or cropping (which many apps also do), holds far less, and is
+  easier to detect.
 - **Fooling the eye is easy; fooling dedicated detection software is harder.**
   Modern detectors can flag images carrying a lot of hidden data, so the tool
   caps messages well below the image's maximum. A short text message in a normal

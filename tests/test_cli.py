@@ -7,7 +7,9 @@ import sys
 
 import pytest
 
-from images import photo_like
+from PIL import Image
+
+from images import natural_like, photo_like
 from stego.cli import main
 
 PASS = "correct horse battery staple"
@@ -270,3 +272,55 @@ def test_mistyped_public_key_is_reported_before_the_message_prompt(cover, tmp_pa
 def test_capacity_mentions_public_key_mode(cover, capsys):
     assert main(["capacity", str(cover)]) == 0
     assert "(155 when hiding it for a public key)" in capsys.readouterr().out
+
+
+# --- Sturdy mode -----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def photo(tmp_path):
+    path = tmp_path / "photo.jpg"
+    natural_like((640, 480), seed=4).save(path, quality=92)
+    return path
+
+
+def test_sturdy_embed_survives_re_saving_and_needs_no_option_to_read(photo, tmp_path, type_passphrases, capsys):
+    out = tmp_path / "out.jpg"
+    type_passphrases(PASS, PASS)
+    assert main(["embed", str(photo), "-o", str(out), "-m", "Meet at the café at 9.", "--sturdy"]) == 0
+    output = capsys.readouterr().out
+    assert "Hid 23 bytes" in output and "in sturdy mode" in output
+    assert "re-saved as a JPEG at quality 70 or more" in output
+
+    with Image.open(out) as image:
+        image.save(tmp_path / "resaved.jpg", quality=75)
+    type_passphrases(PASS)
+    assert main(["extract", str(tmp_path / "resaved.jpg")]) == 0
+    assert capsys.readouterr().out == "Meet at the café at 9.\n"
+
+
+def test_sturdy_embed_for_a_public_key(key_file, photo, tmp_path, type_passphrases, capsys):
+    path, public = key_file
+    out = tmp_path / "out.jpg"
+    assert main(["embed", str(photo), "-o", str(out), "-m", "hello", "--to", public, "--sturdy"]) == 0
+    with Image.open(out) as image:
+        image.save(tmp_path / "resaved.jpg", quality=80)
+    capsys.readouterr()
+    type_passphrases(PASS)
+    assert main(["extract", str(tmp_path / "resaved.jpg"), "--key", str(path)]) == 0
+    assert capsys.readouterr().out == "hello\n"
+
+
+def test_capacity_mentions_sturdy_mode(photo, cover, capsys):
+    assert main(["capacity", str(photo)]) == 0
+    assert "In sturdy mode (--sturdy), which survives re-saving, up to 157 bytes (136 for" in capsys.readouterr().out
+    assert main(["capacity", str(cover)]) == 0  # 200 x 150 pixels: too few blocks
+    assert "Sturdy mode (--sturdy) can't be used: This image is too small" in capsys.readouterr().out
+
+
+def test_sturdy_problems_are_reported_before_asking_for_a_passphrase(tmp_path, type_passphrases, capsys):
+    natural_like((640, 480)).save(tmp_path / "web.jpg", quality=70)
+    type_passphrases()  # no prompt expected
+    assert main(["embed", str(tmp_path / "web.jpg"), "-o", str(tmp_path / "out.jpg"), "-m", "hi", "--sturdy"]) == 1
+    assert "compressed too strongly" in capsys.readouterr().err
+    assert not (tmp_path / "out.jpg").exists()

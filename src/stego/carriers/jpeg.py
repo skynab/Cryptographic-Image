@@ -18,6 +18,10 @@ only differences from the original are the ones made here. The original's metada
 (JFIF, EXIF, color profile, comments) are copied over as they were, in their original order.
 Anything stored after the main image, such as the preview image many cameras add, is kept too,
 and the index that points to it (MPF) is updated for the main image's new size.
+
+Sturdy mode (``stego.sturdy``) changes only the brightness channel's 9 coarsest values after DC,
+by more than one, and needs the picture decoded: libjpeg's decoding (through Pillow) as long as
+nothing has changed, this module's own after that.
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ from __future__ import annotations
 from os import PathLike
 from pathlib import Path
 
+import io
 import os
 import struct
 import tempfile
@@ -33,6 +38,7 @@ import jpeglib
 import numpy as np
 from PIL import Image
 
+from stego import dct
 from stego.costs import uerd
 from stego.errors import UnsupportedImageError
 from stego.fileio import scratch_file, write_atomically
@@ -85,6 +91,15 @@ class JpegCarrier:
         # Spot k is AC value k % 63 + 1 of block k // 63.
         self._coefficients = np.concatenate([c.reshape(-1) for c in self._channels]).astype(np.int16)
         self._usable_count = int(np.count_nonzero(self._blocks()[:, 1:]))
+        self._luma_changed = False
+        self.sturdy_note = None
+        if self._jpeg.jpeg_color_space.name not in ("JCS_YCbCr", "JCS_GRAYSCALE"):
+            self.sturdy_note = "This JPEG stores its colors in an unusual way, which sturdy mode can't use."
+
+    @property
+    def size(self) -> tuple[int, int]:
+        """(height, width) in pixels."""
+        return self._jpeg.height, self._jpeg.width
 
     @property
     def usable_count(self) -> int:
@@ -122,6 +137,88 @@ class JpegCarrier:
     def _blocks(self) -> np.ndarray:
         return self._coefficients.reshape(-1, 64)
 
+    # --- Sturdy mode (``stego.sturdy``): the picture as decoded -------------------------------
+
+    def _tables(self) -> list[np.ndarray]:
+        return [self._jpeg.qt[number].astype(np.float32) for number in self._jpeg.quant_tbl_no]
+
+    def _planes(self) -> list[np.ndarray]:
+        """Each channel's current coefficients, (rows, columns, 8, 8) views."""
+        planes, offset = [], 0
+        for channel in self._channels:
+            planes.append(self._coefficients[offset : offset + channel.size].reshape(channel.shape))
+            offset += channel.size
+        return planes
+
+    def luma_steps(self) -> np.ndarray:
+        """The brightness channel's quantization table: the smallest change of each DCT value."""
+        return self._tables()[0].astype(np.float64)
+
+    def rgb(self) -> np.ndarray:
+        """The picture as a decoder shows it now: (height, width, 3) uint8, or (height, width) for
+        grayscale. As long as nothing has changed, that is libjpeg's own decoding (through Pillow);
+        after a change, this module's, which differs from it by a little rounding (``_decode``)."""
+        if not self._luma_changed:
+            with Image.open(io.BytesIO(self._original)) as image:
+                return np.array(image.convert("RGB" if len(self._channels) > 1 else "L"))
+        return self._decode()
+
+    def luma_blocks(self, rows: np.ndarray, columns: np.ndarray) -> np.ndarray:
+        """The decoded brightness of the given 8x8 blocks, (n, 8, 8) float32: computed from the
+        colors as ``rgb`` would give them now, rounded and kept within 0..255."""
+        planes, tables = self._planes(), self._tables()
+        y = _idct(planes[0][rows, columns] * tables[0])
+        if len(planes) == 1:
+            return _to_bytes(y).astype(np.float32)
+        factors, chroma = self._jpeg.samp_factor, []
+        n = np.arange(len(rows))[:, None, None]
+        for channel in (1, 2):
+            down, across = factors[0][0] // factors[channel][0], factors[0][1] // factors[channel][1]
+            pixels = _idct(planes[channel][rows // down, columns // across] * tables[channel])
+            # The part of the color block under this brightness block, each value repeated.
+            ys = ((rows % down)[:, None] * 8 + np.arange(8)) // down
+            xs = ((columns % across)[:, None] * 8 + np.arange(8)) // across
+            chroma.append(pixels[n, ys[:, :, None], xs[:, None, :]] - 128)
+        return dct.luma_of(_to_rgb(y, *chroma), color=True)
+
+    def _decode(self) -> np.ndarray:
+        """The whole picture decoded from the current coefficients, as libjpeg does it except for
+        the details: a floating-point inverse DCT, and colors upsampled by repeating each value
+        (libjpeg smooths them)."""
+        height, width = self.size
+        planes, tables = self._planes(), self._tables()
+        y = (dct.to_pixels(planes[0] * tables[0]) + 128)[:height, :width]
+        if len(planes) == 1:
+            return _to_bytes(y)
+        factors, chroma = self._jpeg.samp_factor, []
+        for channel in (1, 2):
+            down, across = factors[0][0] // factors[channel][0], factors[0][1] // factors[channel][1]
+            plane = dct.to_pixels(planes[channel] * tables[channel]) + 128
+            plane = np.repeat(np.repeat(plane, down, axis=0), across, axis=1)
+            short = max(0, height - plane.shape[0]), max(0, width - plane.shape[1])
+            chroma.append(np.pad(plane, ((0, short[0]), (0, short[1])), mode="edge")[:height, :width] - 128)
+        return _to_rgb(y, *chroma)
+
+    def change_luma(
+        self,
+        rows: np.ndarray,
+        columns: np.ndarray,
+        us: np.ndarray,
+        vs: np.ndarray,
+        deltas: np.ndarray,
+        rng: np.random.Generator | None = None,
+    ) -> np.ndarray:
+        """Change brightness DCT value (us, vs) of block (rows, columns) by about ``deltas``, to the
+        nearest multiple of its step. Returns which of them changed (a change smaller than half a
+        step rounds to none)."""
+        luma = self._planes()[0]
+        steps = np.rint(deltas / self.luma_steps()[us, vs]).astype(np.int16)
+        before = luma[rows, columns, us, vs]
+        after = np.clip(before + steps, -_LARGEST_AC, _LARGEST_AC).astype(np.int16)
+        luma[rows, columns, us, vs] = after
+        self._luma_changed = True
+        return after != before
+
     def save(self, path: str | PathLike) -> None:
         offset = 0
         for channel in self._channels:
@@ -138,6 +235,25 @@ class JpegCarrier:
                 written = scratch.read_bytes()
         result = _with_metadata_from(self._original, written)
         write_atomically(path, _with_extra_images(self._original, result))
+
+
+def _idct(blocks: np.ndarray) -> np.ndarray:
+    """(n, 8, 8) DCT values -> (n, 8, 8) pixels, plus 128."""
+    matrix = dct.MATRIX.astype(np.float32)
+    return matrix.T @ blocks @ matrix + 128
+
+
+def _to_bytes(values: np.ndarray) -> np.ndarray:
+    return np.clip(np.rint(values), 0, 255).astype(np.uint8)
+
+
+def _to_rgb(y: np.ndarray, cb: np.ndarray, cr: np.ndarray) -> np.ndarray:
+    """JFIF's conversion from brightness and color differences (minus 128) to rounded colors."""
+    rgb = np.empty((*y.shape, 3), dtype=np.uint8)
+    rgb[..., 0] = _to_bytes(y + 1.402 * cr)
+    rgb[..., 1] = _to_bytes(y - 0.344136 * cb - 0.714136 * cr)
+    rgb[..., 2] = _to_bytes(y + 1.772 * cb)
+    return rgb
 
 
 def _coefficient_index(spots: np.ndarray) -> np.ndarray:

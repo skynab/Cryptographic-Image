@@ -7,6 +7,10 @@ is decided elsewhere (``stego.core``), so every carrier works the same way from 
 
 ``usable_count`` is the measure the safe size limit is based on. ``legacy_spots`` gives the spots
 hiding layout 1 used, so images made with it can still be read (``stego.legacy``).
+
+Sturdy mode (``stego.sturdy``) works on the picture as decoded instead: ``rgb`` gives it,
+``luma_blocks`` the brightness of some of its 8x8 blocks, and ``change_luma`` changes the
+brightness's DCT values.
 """
 
 from __future__ import annotations
@@ -27,6 +31,12 @@ class Carrier(Protocol):
     extensions: tuple[str, ...]  # file extensions a result may be saved with, preferred first
     safe_rate: float  # hidden bits per usable value, at most
     warnings: list[str]  # things the user should know about this image before using it
+    sturdy_note: str | None  # why sturdy mode can't be used with this image, if it can't
+
+    @property
+    def size(self) -> tuple[int, int]:
+        """(height, width) in pixels."""
+        ...
 
     @property
     def usable_count(self) -> int: ...
@@ -48,6 +58,32 @@ class Carrier(Protocol):
 
     def legacy_spots(self) -> np.ndarray:
         """The spots hiding layout 1 used, in its order, as spot numbers."""
+        ...
+
+    def luma_steps(self) -> np.ndarray | None:
+        """The smallest change of each brightness DCT value (8, 8), or None if any change can
+        be made, up to rounding."""
+        ...
+
+    def luma_blocks(self, rows: np.ndarray, columns: np.ndarray) -> np.ndarray:
+        """The decoded brightness of the given 8x8 blocks, (n, 8, 8) float32."""
+        ...
+
+    def change_luma(
+        self,
+        rows: np.ndarray,
+        columns: np.ndarray,
+        us: np.ndarray,
+        vs: np.ndarray,
+        deltas: np.ndarray,
+        rng: np.random.Generator,
+    ) -> np.ndarray:
+        """Change brightness DCT value (us, vs) of 8x8 block (rows, columns) by about ``deltas``.
+        Returns which of them changed, as booleans."""
+        ...
+
+    def rgb(self) -> np.ndarray:
+        """The picture as it would be decoded now: (height, width, 3) or (height, width) uint8."""
         ...
 
     def save(self, path: str | PathLike) -> None: ...

@@ -67,3 +67,12 @@ def test_layout_1_comparison_makes_images_the_tool_still_reads(suffix, tmp_path)
     message = b"made the old way"
     evaluate.hide_with_layout_1(cover, out, message, np.random.default_rng(0))
     assert core.reveal(open_carrier(out), evaluate.PASSPHRASE, params=evaluate.FAST_KDF) == message
+
+
+def test_band_alignment_notices_sturdy_mode_at_its_limit(tmp_path):
+    cover = tmp_path / "cover.jpg"
+    natural_like(size=(640, 480), seed=3).save(cover, quality=92)
+    limit = core.safe_capacity(open_carrier(cover), sturdy=True)
+    evaluate.hide_sturdy(cover, tmp_path / "out.jpg", np.random.default_rng(0).bytes(limit))
+    assert evaluate.alignment_z(cover, evaluate.band_alignment(cover)) == 0
+    assert evaluate.alignment_z(tmp_path / "out.jpg", evaluate.band_alignment(cover)) > 3

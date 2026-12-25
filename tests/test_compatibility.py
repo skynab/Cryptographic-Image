@@ -10,6 +10,9 @@ format version and keep reading the old one.
 - sample_v2.*: hiding layout 2 (syndrome-trellis codes over all spots), made by step 8a.
 - sample_key_v2.*: layout 2 in public-key mode, hidden for the public key of sample.key, made by
   step 8c. sample.key is a test key: its passphrase is below, so it protects nothing.
+- sample_sturdy_v1.jpg: sturdy layout 1 (``stego.sturdy``), made by step 8d.
+  sample_sturdy_v1_resaved.jpg is the same image as an app might pass it on: turned by 90 degrees
+  and re-saved by Pillow at quality 75. sample_key_sturdy_v1.jpg: sturdy mode for sample.key.
 
 All use version 1 of the encrypted format (``stego.crypto``), and the key file version 1 of its
 format (``stego.keys``).
@@ -61,3 +64,19 @@ def test_saved_key_sample_still_decodes(name):
     assert core.reveal_with(open_carrier(DATA / name), private_key) == KEY_MESSAGE
     with pytest.raises(NotFoundError):
         core.reveal_with(open_carrier(DATA / name), X25519PrivateKey.generate())
+
+
+STURDY_MESSAGE = "Sturdy sample: meet at the café at 9.".encode()
+
+
+@pytest.mark.parametrize("name", ["sample_sturdy_v1.jpg", "sample_sturdy_v1_resaved.jpg"])
+def test_saved_sturdy_sample_still_decodes(name):
+    assert core.reveal(open_carrier(DATA / name), PASSPHRASE) == STURDY_MESSAGE
+    with pytest.raises(NotFoundError):
+        core.reveal(open_carrier(DATA / name), "not the sample passphrase")
+
+
+def test_saved_sturdy_key_sample_still_decodes():
+    private_key = keys.load(DATA / "sample.key", PASSPHRASE)
+    carrier = open_carrier(DATA / "sample_key_sturdy_v1.jpg")
+    assert core.reveal_with(carrier, private_key) == "Key sturdy sample: the café at 9.".encode()

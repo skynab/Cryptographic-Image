@@ -23,6 +23,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from stego import dct
 from stego.costs import hill
 from stego.errors import UnsupportedImageError
 from stego.fileio import write_atomically
@@ -66,6 +67,17 @@ class PngCarrier:
         has_alpha = self._grid.shape[2] > self._colors
         self._visible = self._grid[..., -1] > 0 if has_alpha else np.ones(self._grid.shape[:2], dtype=bool)
         self._visible_pixels = np.flatnonzero(self._visible)  # spot k is a color of pixel k // colors
+        self.sturdy_note = None
+        if has_alpha and (self._grid[..., -1] < 255).any():
+            self.sturdy_note = (
+                "This image has see-through areas, which apps fill in when they re-save it. "
+                "Sturdy mode needs an image without them."
+            )
+
+    @property
+    def size(self) -> tuple[int, int]:
+        """(height, width) in pixels."""
+        return self._grid.shape[0], self._grid.shape[1]
 
     @property
     def usable_count(self) -> int:
@@ -107,6 +119,57 @@ class PngCarrier:
     def _locate(self, spots: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         pixel, channel = np.divmod(spots, self._colors)
         return self._visible_pixels[pixel], channel
+
+    # --- Sturdy mode (``stego.sturdy``): the brightness's DCT values, made from the pixels ------
+
+    def luma_steps(self) -> None:
+        """Pixels can make any change to a DCT value, up to rounding: no smallest change."""
+        return None
+
+    def luma_blocks(self, rows: np.ndarray, columns: np.ndarray) -> np.ndarray:
+        """The brightness of the given 8x8 blocks, (n, 8, 8) float32: 0.299 R + 0.587 G + 0.114 B,
+        as JPEG has it."""
+        y = (rows[:, None] * 8 + np.arange(8))[:, :, None]
+        x = (columns[:, None] * 8 + np.arange(8))[:, None, :]
+        if self._colors == 1:
+            return dct.luma_of(self._grid[y, x, 0], color=False)
+        return dct.luma_of(self._grid[y, x, :3], color=True)
+
+    def change_luma(
+        self,
+        rows: np.ndarray,
+        columns: np.ndarray,
+        us: np.ndarray,
+        vs: np.ndarray,
+        deltas: np.ndarray,
+        rng: np.random.Generator,
+    ) -> np.ndarray:
+        """Change brightness DCT value (us, vs) of block (rows, columns) by about ``deltas``.
+
+        Each change adds the value's 8x8 pattern to the block's red, green and blue alike, which
+        changes the brightness by exactly that and leaves the colors as they were. The pixels are
+        then rounded (and kept within 0..255), so the change is close to, not exactly, ``deltas``.
+        Rounding to the nearest whole number would lose part of every change: a pattern's
+        fractions are the same in every pixel it touches, so they round away together. Instead each
+        value rounds up with the chance its fraction gives (2.3 goes up 30% of the time), so that
+        on average nothing is lost. Returns which of them changed: all of them.
+        """
+        blocks, where = np.unique(rows * (self._grid.shape[1] // 8) + columns, return_inverse=True)
+        patterns = np.zeros((len(blocks), 8, 8))
+        np.add.at(patterns, where, deltas[:, None, None] * dct.basis(us, vs))
+        block_rows, block_columns = np.divmod(blocks, self._grid.shape[1] // 8)
+        y = (block_rows[:, None] * 8 + np.arange(8))[:, :, None]
+        x = (block_columns[:, None] * 8 + np.arange(8))[:, None, :]
+        colors = self._grid[y, x, : self._colors].astype(np.float64)
+        changed = colors + patterns[..., None]
+        rounded = np.floor(changed + rng.random(changed.shape))
+        self._grid[y, x, : self._colors] = np.clip(rounded, 0, 255).astype(np.uint8)
+        return np.ones(len(deltas), dtype=bool)
+
+    def rgb(self) -> np.ndarray:
+        """The picture's colors, (height, width, 3) uint8, or (height, width) for grayscale."""
+        colors = self._grid[..., : self._colors]
+        return colors[..., 0].copy() if self._colors == 1 else colors.copy()
 
 
 def _busy_pixels(color: np.ndarray, visible: np.ndarray) -> np.ndarray:

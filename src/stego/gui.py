@@ -16,6 +16,7 @@ import sys
 import threading
 import tkinter as tk
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from tkinter import filedialog, ttk
 
@@ -240,13 +241,24 @@ class _Page:
         self.frame.after(50, check)
 
 
+@dataclass(frozen=True)
+class _Cover:
+    """What the hide page knows about the chosen image."""
+
+    kind: str
+    warnings: list[str]
+    limits: dict[tuple[bool, bool], int]  # by (for a public key, sturdy mode)
+    sturdy_problem: str | None
+
+
 class HidePage(_Page):
     def __init__(self, notebook: ttk.Notebook, app: App):
         super().__init__(notebook, app)
         self.cover = tk.StringVar()
         self.lock = tk.StringVar(value="passphrase")
         self.recipient = tk.StringVar()
-        self._cover: tuple[str, list[str], int, int] | None = None  # kind, notes, both limits
+        self.sturdy = tk.BooleanVar(value=False)
+        self._cover: _Cover | None = None
         self._pending_size = None
 
         entry = self._file_row("Image:", self.cover, self.choose_cover)
@@ -275,6 +287,13 @@ class HidePage(_Page):
             self._place(self._button("From a file…", self.recipient_from_file), row=row, column=2)
             self._note(text="Only the owner of the matching private key can read the message. "
                        "Paste their public key (it starts with pub1) or take it from a file they sent.")
+        self.sturdy_check = ttk.Checkbutton(
+            self.frame, text="Sturdy mode: survive re-saving", variable=self.sturdy, command=self._lock_changed
+        )
+        row = self._next_row()
+        self._place(self.sturdy_check, row=row, column=1, columnspan=2, sticky="w", padx=(_PAD, 0))
+        with self._group() as self._sturdy_widgets:
+            self._note(text=notes.STURDY)
         self.hide_button = self._action_row("Hide and save as…", self.hide_message)
         self._status_rows()
         self._lock_changed()
@@ -308,14 +327,19 @@ class HidePage(_Page):
                 self.cover_info.configure(text=notes.describe(error), foreground=_ERROR)
                 self._update_size()
                 return
-            limits = core.safe_capacity(carrier), core.safe_capacity(carrier, for_key=True)
-            self._cover = (carrier.kind, list(carrier.warnings), *limits)
+            limits = {
+                (for_key, sturdy): core.safe_capacity(carrier, for_key=for_key, sturdy=sturdy)
+                for for_key in (False, True)
+                for sturdy in (False, True)
+            }
+            self._cover = _Cover(carrier.kind, list(carrier.warnings), limits, core.sturdy_problem(carrier))
         self._describe_cover()
         self._update_size()
 
     def _lock_changed(self) -> None:
         self._show_group(self._passphrase_widgets, not self.for_key)
         self._show_group(self._key_widgets, self.for_key)
+        self._show_group(self._sturdy_widgets, self.sturdy.get())
         self._describe_cover()
         self._update_size()
 
@@ -323,17 +347,22 @@ class HidePage(_Page):
     def _limit(self) -> int | None:
         if self._cover is None:
             return None
-        return self._cover[3] if self.for_key else self._cover[2]
+        return self._cover.limits[self.for_key, self.sturdy.get()]
 
     def _describe_cover(self) -> None:
         if self._cover is None:
             if not self.cover.get().strip():
                 self.cover_info.configure(text="")
             return
-        kind, warnings, _, _ = self._cover
-        lines = [f"{kind} image. It can safely hide up to {self._limit:,} bytes."]
-        lines += [f"Note: {warning}" for warning in warnings]
-        self.cover_info.configure(text="\n".join(lines), foreground="")
+        cover, color = self._cover, ""
+        if not self.sturdy.get():
+            lines = [f"{cover.kind} image. It can safely hide up to {self._limit:,} bytes."]
+        elif cover.sturdy_problem:
+            lines, color = [f"{cover.kind} image. Sturdy mode can't be used: {cover.sturdy_problem}"], _ERROR
+        else:
+            lines = [f"{cover.kind} image. In sturdy mode it can hide up to {self._limit:,} bytes."]
+        lines += [f"Note: {warning}" for warning in cover.warnings]
+        self.cover_info.configure(text="\n".join(lines), foreground=color)
 
     def _message_changed(self, _event=None) -> None:
         self.message.edit_modified(False)  # so the next change raises the event again
@@ -362,7 +391,7 @@ class HidePage(_Page):
 
     def hide_message(self) -> None:
         message = self._message_bytes()
-        passphrase, recipient = self.passphrase.get(), None
+        passphrase, recipient, sturdy = self.passphrase.get(), None, self.sturdy.get()
         try:
             cover = Path(self.cover.get().strip())
             if not cover.name:
@@ -374,7 +403,7 @@ class HidePage(_Page):
                 if not self.recipient.get().strip():
                     raise StegoError("Paste the public key of the person the message is for.")
                 recipient = keys.parse_public(self.recipient.get())
-            core.check_fits(carrier, message, for_key=self.for_key)
+            core.check_fits(carrier, message, for_key=self.for_key, sturdy=sturdy)
             if not self.for_key:
                 notes.check_passphrase(passphrase, self.repeat.get())
         except (StegoError, OSError) as error:
@@ -401,9 +430,9 @@ class HidePage(_Page):
 
         def work():
             if recipient is not None:
-                result = core.hide_for(carrier, message, recipient)
+                result = core.hide_for(carrier, message, recipient, sturdy=sturdy)
             else:
-                result = core.hide(carrier, message, passphrase, params=self.app.params)
+                result = core.hide(carrier, message, passphrase, params=self.app.params, sturdy=sturdy)
             carrier.save(output)
             return result
 
@@ -413,7 +442,7 @@ class HidePage(_Page):
             summary = notes.hiding_summary(len(message), output, result, carrier)
             if recipient is not None:
                 summary += " Only the owner of the private key for that public key can read it."
-            self.set_status(f"{summary}\n\n{notes.AFTER_HIDING}")
+            self.set_status(f"{summary}\n\n{notes.AFTER_HIDING_STURDY if sturdy else notes.AFTER_HIDING}")
 
         self._in_background(work, done, "Hiding the message. This can take a few seconds…")
 

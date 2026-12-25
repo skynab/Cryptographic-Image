@@ -11,7 +11,9 @@ import pytest
 
 tk = pytest.importorskip("tkinter")
 
-from images import photo_like  # noqa: E402
+from PIL import Image  # noqa: E402
+
+from images import natural_like, photo_like  # noqa: E402
 from stego import core, gui  # noqa: E402
 from stego.carriers import open_carrier  # noqa: E402
 
@@ -268,3 +270,34 @@ def test_public_key_of_a_key_file_can_be_shown_and_copied(app, tmp_path, monkeyp
     assert page.public.get() == public
     page.copy_button.invoke()
     assert app.root.clipboard_get() == public
+
+
+def test_sturdy_mode_survives_re_saving(app, tmp_path, monkeypatch, fast_kdf):
+    photo = tmp_path / "photo.jpg"
+    natural_like((640, 480), seed=4).save(photo, quality=92)
+    page = fill_hide_page(app, monkeypatch, photo)
+    assert "It can safely hide up to" in page.cover_info.cget("text")
+    assert all(widget.winfo_manager() == "" for widget in page._sturdy_widgets)  # explained once chosen
+    page.sturdy_check.invoke()
+    assert "In sturdy mode it can hide up to 157 bytes" in page.cover_info.cget("text")
+    assert all(widget.winfo_manager() == "grid" for widget in page._sturdy_widgets)
+    page._update_size()
+    assert page.size.cget("text") == "48 of 157 bytes"
+
+    out = tmp_path / "out.jpg"
+    choose(monkeypatch, out)
+    page.hide_button.invoke()
+    finish(app)
+    assert "in sturdy mode" in status(page) and "quality 70 or more" in status(page)
+    with Image.open(out) as image:
+        image.save(tmp_path / "resaved.jpg", quality=75)
+    assert core.reveal(open_carrier(tmp_path / "resaved.jpg"), PASS, params=fast_kdf) == MESSAGE.encode()
+
+
+def test_sturdy_mode_says_why_it_cant_be_used(app, cover, monkeypatch):
+    page = fill_hide_page(app, monkeypatch, cover)  # 320 x 240: too small
+    page.sturdy_check.invoke()
+    assert "Sturdy mode can't be used: This image is too small" in page.cover_info.cget("text")
+    monkeypatch.setattr(gui.filedialog, "asksaveasfilename", lambda **_: pytest.fail("asked where to save"))
+    page.hide_button.invoke()
+    assert "too small" in status(page)

@@ -49,6 +49,13 @@ class FakeCarrier:
     def legacy_spots(self):
         return np.arange(0, len(self.values), 2)
 
+    # Sturdy mode, which reading tries last, finds nothing in a blank 64x64 picture.
+    sturdy_note = None
+    size = (64, 64)
+
+    def rgb(self):
+        return np.full(self.size, 128, dtype=np.uint8)
+
 
 @pytest.mark.parametrize("size", [1, 50, 150, "limit"])
 def test_round_trip(size, fast_kdf):
