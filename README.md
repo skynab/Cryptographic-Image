@@ -62,6 +62,31 @@ stego embed photo.jpg -o out.jpg --sturdy --fit 1600
 stego extract resaved.jpg                         # the same as for any other image
 ```
 
+## Standalone Windows programs
+
+To give the tool to someone who doesn't have Python, build two self-contained programs
+(Python and every library included):
+
+```powershell
+.venv\Scripts\python -m pip install -e ".[build]"
+.venv\Scripts\pyinstaller packaging\stego.spec
+```
+
+This makes `dist\stego-gui.exe` (the window, about 36 MB) and `dist\stego.exe` (the
+command line, about 33 MB). Each is a single file that can be copied anywhere and run
+as it is; nothing gets installed. Hand out `stego-gui.exe` to people who'd rather not use
+a terminal.
+
+- **Starting takes a few seconds,** since the program unpacks itself into a temporary
+  folder each time (and removes it on closing). The first start on a computer can take
+  10-15 s while Windows checks the new files.
+- **Windows may warn about it,** because the programs aren't signed: SmartScreen says
+  "Windows protected your PC" for files downloaded from the internet. "More info", then
+  "Run anyway", starts it. Only do that for a copy you built yourself or got directly
+  from someone you trust.
+- Build again after changing the code: the programs contain the code as it was when
+  they were built.
+
 ## Development setup
 
 ```powershell

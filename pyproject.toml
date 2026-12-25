@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+build = ["pyinstaller>=6.22"]  # the standalone Windows programs (packaging/stego.spec)
 
 [project.scripts]
 stego = "stego.cli:main"

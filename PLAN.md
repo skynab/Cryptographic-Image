@@ -354,6 +354,22 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
     or 70, and one keeping up to 2048 and re-saving at 75. An app shrinking to
     1280 erased it, as expected: the size has to be the app's or smaller.
     Shrinking takes up to 1 s, hiding about 1 s.
+- [x] **8f. Standalone Windows programs.** For people without Python:
+  `packaging\stego.spec` builds `dist\stego-gui.exe` (36 MB) and `dist\stego.exe`
+  (33 MB) with PyInstaller, a build-only extra (`pip install -e ".[build]"`).
+  - Each is one self-contained file. jpeglib picks its libjpeg build by listing a
+    folder at run time, which PyInstaller can't see, so the spec bundles the one
+    build it uses (6b; `tests/test_packaging.py` checks that's still the default).
+    The command line leaves out Tk.
+  - Tested from a scratch folder: `stego.exe` showed capacities, shrank a photo
+    and hid messages for a public key, normally and in sturdy mode, which the
+    project's own code then read (the sturdy one after a re-save at quality 75).
+    The passphrase path asks at the console, so a throwaway program built the same
+    way ran it instead: a sturdy round trip with the real Argon2 settings, the test
+    key file, and Tk. `stego-gui.exe` opened its window and closed cleanly.
+  - Starting takes about 3 s (the program unpacks itself each time); the first
+    start on a computer took 14 s, while Windows checked the new files. The
+    programs aren't signed, so SmartScreen warns about downloaded copies.
 - [x] **Real camera photos.** Ten JPEGs from five camera makes (Apple, Canon,
   Kodak, Fujifilm, Google Pixel; 1.4 to 20 MP), read only, never changed. Most
   had been resized or re-saved by websites, so they are real photographs but not
