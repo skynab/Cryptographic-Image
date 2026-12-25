@@ -382,6 +382,12 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
   - The shares come from timing both modes at the limit of a 12 MP photo; the bar
     then stays within about 3% (normal mode) and 8% (sturdy mode) of the time
     actually gone by.
+- [x] **8h. An icon, and a name and version for the programs.** A photo with a
+  padlock on its corner, drawn in code (`tools/make_icon.py`) so it can be changed
+  and drawn again: `packaging/stego.ico` (16 to 256 pixels) for the .exe files,
+  and `src/stego/icon.png` for the window's title bar and taskbar, in place of
+  Tk's feather. The .exe files' properties now say "Cryptographic Image" (and
+  "(command line)"), version 0.1.0, taken from `pyproject.toml` when building.
 - [x] **Fix: output sent to a file.** `stego extract out.jpg > message.txt` failed
   with an error for a message with arrows, emoji or most non-Latin scripts, and any
   command did for a file name with them: Windows writes redirected output in its

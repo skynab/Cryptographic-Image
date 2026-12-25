@@ -30,5 +30,8 @@ stego-gui = "stego.gui:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+stego = ["icon.png"]  # the window's icon (tools/make_icon.py)
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

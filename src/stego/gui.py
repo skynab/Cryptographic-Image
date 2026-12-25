@@ -12,11 +12,13 @@ done.
 
 from __future__ import annotations
 
+import base64
 import sys
 import threading
 import tkinter as tk
 from contextlib import contextmanager
 from dataclasses import dataclass
+from importlib import resources
 from pathlib import Path
 from tkinter import filedialog, ttk
 
@@ -35,11 +37,23 @@ _KEY_FILES = [("Key files", "*.key"), ("All files", "*.*")]
 _READ_ONLY_KEYS = {"Left", "Right", "Up", "Down", "Home", "End", "Prior", "Next", "Tab"}
 
 
+def _icon(root: tk.Tk) -> tk.PhotoImage | None:
+    """The window's icon (in its title bar and the taskbar), drawn by tools/make_icon.py."""
+    try:
+        picture = (resources.files("stego") / "icon.png").read_bytes()
+        icon = tk.PhotoImage(master=root, data=base64.b64encode(picture))
+        root.iconphoto(True, icon)
+        return icon
+    except (OSError, tk.TclError):  # without it, the window still works
+        return None
+
+
 class App:
     def __init__(self, root: tk.Tk, *, params: KdfParams = DEFAULT_KDF):
         self.root = root
         self.params = params  # tests use cheaper Argon2 settings
         root.title("Cryptographic Image")
+        self._icon = _icon(root)  # kept, or Tk would drop the picture
         root.minsize(600, 600)
         self.notebook = ttk.Notebook(root)
         self.notebook.pack(fill="both", expand=True, padx=_PAD, pady=_PAD)

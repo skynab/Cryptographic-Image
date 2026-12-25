@@ -359,3 +359,7 @@ def test_hiding_shows_how_far_along_it_is(app, cover, tmp_path, monkeypatch, fas
     assert ("Hiding the message… 50%", "determinate") in seen
     assert "Hid 48 bytes" in status(page)
     assert str(page.progress.cget("mode")) == "indeterminate"  # ready for work that can't measure itself
+
+
+def test_the_window_has_its_own_icon(app):
+    assert app._icon is not None and (app._icon.width(), app._icon.height()) == (256, 256)
