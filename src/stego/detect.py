@@ -264,10 +264,11 @@ SAMPLE_PAIRS = Test(
     looks_for="lowest bits of color values overwritten",
     kind="PNG",
     measure=lambda carrier: spa(carrier.rgb()),
-    # Measured -0.6 to +9.6 (most photos within +-1.3; three, resized, from +5 to +9.6). A score
-    # below zero is no sign of overwritten bits (strongly stretched contrast gave -5.6).
+    # Measured -0.6 to +9.6: 25 of 30 within -0.6 to +2.8, and five, all resized copies of three
+    # photos, from +5.2 to +9.6. A score below zero is no sign of overwritten bits (strongly
+    # stretched contrast gave -5.6).
     untouched=(None, 0.10),
-    strong=0.20,  # overwriting 20% of values gave +20 to +40
+    strong=0.20,  # overwriting 20% of values gave +19.6 to +24.5
     strong_means="Looks like the lowest bits of many color values were overwritten.",
     unsuitable=_spa_unsuitable,
 )
@@ -278,7 +279,7 @@ CALIBRATION = Test(
     kind="JPEG",
     measure=calibration,
     untouched=(-0.04, 0.04),  # measured -3.3 to +3.3, on photos not re-saved at full size
-    strong=0.08,  # changing 10% of the values gave +8.5 to +11
+    strong=0.08,  # changing 10% of the values gave +8.2 to +11.7
     strong_means="Looks like many of the stored values were changed.",
     unsuitable=_calibration_unsuitable,
 )

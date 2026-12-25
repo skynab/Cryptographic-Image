@@ -459,23 +459,68 @@ elsewhere. Ground rules:
   that one of its messages is there.
 - **No new dependencies** in anything shipped.
 
-- [ ] **9a. Detection tests in the package, for one image.** Move SPA, calibrated
-  HCF and Fridrich calibration from `tools/evaluate.py` into `src/stego/detect.py`,
-  working on an opened carrier rather than a file, so they can run on a result in
-  memory before it is saved. `tools/evaluate.py` then uses them from there.
-  - Each test returns a score, what it targets and a verdict: within the range of
-    untouched images, unusual, or far outside it (naming what the test catches,
-    such as "looks like overwritten lowest bits").
-  - The ranges are measured on untouched images: the synthetic test pictures and
-    the ten real camera photos, at several JPEG qualities. This matters: two
-    untouched images scored −12.5 and +42.9 on calibration in step 7, so on a single
-    image it can only catch heavy hiding.
-  - Self-test (`tests/test_detect.py`): crude controls (lowest-bit overwrite, plain
-    ±1 anywhere, step 5's JPEG changes) at moderate amounts are flagged; untouched
-    images aren't; and this tool's results at the safe limit, in both modes and
-    both formats, stay in the normal range, with their shift from the original
-    within the run-to-run spread measured in step 8a. That last test fails if a
-    later change makes the tool easier to catch.
+- [x] **9a. Detection tests in the package, for one image.** SPA, HCF and Fridrich
+  calibration moved from `tools/evaluate.py` into `src/stego/detect.py`, which
+  `tools/evaluate.py` now uses. They work on an opened carrier, so a result can be
+  checked in memory before it is saved (a test checks the scores match the saved
+  file's). Done:
+  - **Verdicts:** `detect.check(carrier)` runs the tests for the image's format. Each
+    gives a score, what it looks for and a verdict: normal (within the range of
+    untouched photos), unusual (outside it), strong (far above it), or "can't
+    judge", with the reason, for images of a kind that throws it off.
+  - **Measured on** the ten real photos: as taken, re-saved at quality 95, 85, 75
+    and 60, shrunk to 1600 pixels and saved at 85 and 75, and as PNGs (as decoded,
+    at 1600 and at 800 pixels): 70 JPEGs and 30 PNGs. None of them is flagged; 17
+    JPEGs, all re-saved at full size, aren't judged.
+  - **Calibration** now decodes the brightness values itself instead of going
+    through a temporary file: twice as fast, and within a point of the old scores.
+    Untouched photos scored −3.3 to +3.3, so the normal range is ±4 and "strong"
+    starts at +8. Changing 2% of the values (step 5's rule) stays normal, 5% is
+    unusual, 10% (+8.2 to +11.7) and more is strong.
+  - **Re-saved JPEGs aren't judged.** A JPEG re-saved at full size after earlier
+    compression scored anywhere from −99 to +80 with nothing hidden. Re-saving
+    leaves a mark: some sizes of the coarsest values become much rarer than larger
+    ones (`recompression_dip`), and dips of 0.25 or more mean "can't judge". The
+    photos as taken and the shrunk copies had none (0.00 in all 30), the re-saved
+    ones whose scores went wild 0.29 to 1.00, and crude hiding with up to 20% of the
+    values changed at most 0.12 (40% reached 0.27 on one photo, which then isn't
+    judged).
+  - **SPA** now leaves out values 0, 1, 254 and 255 (overwriting a lowest bit never
+    moves a value into or out of that set), which took one photo from +25.8 to +2.8.
+    Untouched photos scored −0.6 to +9.6: 25 of 30 below +2.8, and five resized
+    copies of three photos +5.2 to +9.6 (leaving out more values near black and
+    white didn't help). So the normal range goes up to +10, "strong" starts at +20,
+    and only heavy overwriting is caught: 2% stays normal, 10% is mostly unusual,
+    20% mostly strong. A low score is no sign of overwriting, so the range has no
+    lower end. Images whose colors have gaps (stretched contrast) aren't judged: the
+    gaps threw SPA off by up to −21 points. Plain ±1 changes are never flagged, up to
+    20% of values, as the test intends.
+  - **HCF gives no verdict.** Untouched photos scored 0.75 to 2.1, and ±1 changes
+    moved it up on some photos and down on others. It stays for comparing with the
+    original in `tools/evaluate.py`, where only the size of its change means
+    anything.
+  - **This tool against the tests** (one run on each photo): normal mode at the
+    limit is never flagged, and moves the scores by at most about 0.15 points (SPA,
+    PNGs at 1600 pixels) and 0.35 points (calibration). Sturdy mode with 200 bytes
+    is never flagged either, nor at its limit in PNGs. At its limit in JPEGs,
+    calibration can't judge: sturdy mode's bands leave gaps like re-saving's.
+    Compared with the original, sturdy mode at its limit pulls calibration down by
+    4.5 to 20 points (for step 9e).
+  - **Self-test** (`tests/test_detect.py`): crude controls are flagged (30% of
+    lowest bits overwritten, 20% of JPEG values changed); untouched test pictures
+    are normal; re-saved, stretched and small images aren't judged; and this tool's
+    result at the limit, in PNG and JPEG, stays normal and moves each score by less
+    than about 5 times its run-to-run spread. For SPA that bound is tighter than what
+    overwriting the same number of bits does (+1.5 to +2.4 points), so a change that
+    starts overwriting bits fails it. For calibration and HCF, at test size, it only
+    catches gross changes. Sturdy mode isn't in it, since step 8d already says it is
+    noticeable.
+  - **Test pictures:** `camera_like` (`tests/images.py`) is `natural_like` drawn at
+    twice the size and shrunk. Plain `natural_like` JPEGs scored +11 to +68 on
+    calibration at quality 85 and above with nothing hidden: pictures made by a
+    computer can be flagged though untouched, since the ranges are for photos.
+  - The SPA, HCF and calibration numbers in the earlier tables came from the old
+    versions; SPA's and calibration's would differ a little now.
 - [ ] **9b. More classic tests,** the ones other checking tools run, so that
   "nothing found" covers the usual ground. Each gets a crude control in
   `tools/evaluate.py` that it must catch:
