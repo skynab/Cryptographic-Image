@@ -1,8 +1,0 @@
-cryptography>=42
-argon2-cffi>=23.1
-Pillow>=10
-numpy>=1.26
-jpeglib>=1.0
-
-[dev]
-pytest>=8
