@@ -1,0 +1,217 @@
+"""The detection tests (``stego.detect``), and this tool against them.
+
+The tests must catch crude hiding and leave untouched photo-like images alone, or their verdicts mean
+nothing. And this tool's results must pass them: a later change that makes the tool easier to catch
+fails here (``test_this_tool_passes``).
+
+Pictures are ``camera_like`` (see tests/images.py): plain ``natural_like`` JPEGs score far outside
+the range of real photos on calibration, with nothing hidden.
+"""
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from images import camera_like, natural_like
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import evaluate  # noqa: E402  (its crude hiding methods are the controls)
+from stego import core, detect  # noqa: E402
+from stego.carriers import open_carrier  # noqa: E402
+from stego.detect import Verdict  # noqa: E402
+
+PASSPHRASE = "detection passphrase"
+
+
+@pytest.fixture(scope="module")
+def covers(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("covers")
+    # Calibration scores this one near the middle of the normal range (-0.2 points), so a result's
+    # verdict doesn't depend on run-to-run luck.
+    picture = camera_like(size=(640, 480), seed=5)
+    paths = {"PNG": folder / "cover.png", "JPEG": folder / "cover.jpg"}
+    picture.save(paths["PNG"])
+    picture.save(paths["JPEG"], quality=85)
+    return paths
+
+
+def only_finding(path):
+    findings = detect.check(open_carrier(path))
+    assert len(findings) == 1
+    return findings[0]
+
+
+def overwrite_lowest_bits(pixels, share, rng):
+    flat = pixels.copy().reshape(-1)
+    where = rng.choice(flat.size, int(share * flat.size), replace=False)
+    flat[where] = (flat[where] & 0xFE) | rng.integers(0, 2, where.size).astype(np.uint8)
+    return flat.reshape(pixels.shape)
+
+
+# --- The scores ------------------------------------------------------------------------------
+
+
+def test_spa_estimates_the_overwritten_share():
+    pixels = np.array(natural_like(size=(512, 384), seed=3))
+    rng = np.random.default_rng(0)
+    assert abs(detect.spa(pixels)) < 0.03
+    assert abs(detect.spa(overwrite_lowest_bits(pixels, 0.2, rng)) - 0.2) < 0.04
+
+
+def test_spa_leaves_out_pure_black_and_white():
+    """Values 0, 1, 254 and 255 don't count, so changing which of them a pixel has changes nothing."""
+    pixels = np.array(camera_like(size=(320, 240), seed=1))
+    pixels[:100, :100] = 255
+    pixels[-60:, -60:] = 0
+    changed = pixels.copy()
+    changed[:100, :100] = np.random.default_rng(0).integers(254, 256, (100, 100, 3))
+    changed[-60:, -60:] = 1
+    assert detect.spa(changed) == detect.spa(pixels)
+
+
+def test_calibration_rises_when_jpeg_values_change(covers, tmp_path):
+    changed = tmp_path / "changed.jpg"
+    count = open_carrier(covers["JPEG"]).usable_count
+    evaluate.jpeg_crude(covers["JPEG"], changed, int(0.2 * count), np.random.default_rng(0))  # ~10% change
+    assert detect.calibration(open_carrier(changed)) - detect.calibration(open_carrier(covers["JPEG"])) > 0.03
+
+
+def test_recompression_dip_tells_a_resaved_jpeg(covers, tmp_path):
+    once = tmp_path / "once.jpg"
+    camera_like(size=(640, 480), seed=3).save(once, quality=75)
+    twice = tmp_path / "twice.jpg"
+    with Image.open(once) as image:
+        image.save(twice, quality=90)  # re-saved at full size, as an app might
+    assert detect.recompression_dip(open_carrier(once)) < 0.1
+    assert detect.recompression_dip(open_carrier(covers["JPEG"])) < 0.1
+    assert detect.recompression_dip(open_carrier(twice)) > 0.5
+
+
+def test_histogram_gaps_tell_stretched_contrast():
+    pixels = np.array(camera_like(size=(640, 480), seed=3))
+    stretched = np.clip(np.rint(pixels * 1.2 - 25), 0, 255).astype(np.uint8)  # every 6th value missing
+    assert detect.histogram_gaps(pixels) == 0
+    assert detect.histogram_gaps(stretched) > 0.1
+
+
+def test_scores_of_a_result_in_memory_are_those_of_the_saved_file(covers, tmp_path, fast_kdf):
+    """So a result can be checked before it is saved."""
+    for kind, cover in covers.items():
+        carrier = open_carrier(cover)
+        message = np.random.default_rng(0).bytes(core.safe_capacity(carrier))  # some change luma
+        core.hide(carrier, message, PASSPHRASE, params=fast_kdf)
+        in_memory = [finding.score for finding in detect.check(carrier)]
+        out = tmp_path / f"out{cover.suffix}"
+        carrier.save(out)
+        assert in_memory == [finding.score for finding in detect.check(open_carrier(out))], kind
+        assert in_memory != [finding.score for finding in detect.check(open_carrier(cover))], kind
+
+
+# --- Verdicts --------------------------------------------------------------------------------
+
+
+def test_verdicts_follow_the_ranges():
+    two_sided = detect.CALIBRATION
+    assert two_sided.verdict(0.0) is Verdict.NORMAL
+    assert two_sided.verdict(two_sided.untouched[1] + 0.001) is Verdict.UNUSUAL
+    assert two_sided.verdict(two_sided.untouched[0] - 0.001) is Verdict.UNUSUAL
+    assert two_sided.verdict(two_sided.strong) is Verdict.STRONG
+    one_sided = detect.SAMPLE_PAIRS
+    assert one_sided.untouched[0] is None
+    assert one_sided.verdict(-0.5) is Verdict.NORMAL  # far below zero is no sign of overwritten bits
+
+
+def test_each_image_gets_the_tests_for_its_format(covers):
+    assert only_finding(covers["PNG"]).test is detect.SAMPLE_PAIRS
+    assert only_finding(covers["JPEG"]).test is detect.CALIBRATION
+
+
+@pytest.mark.parametrize("quality", [90, 75])
+def test_untouched_images_are_normal(quality, tmp_path):
+    for seed in (3, 5):
+        picture = camera_like(size=(640, 480), seed=seed)
+        png, jpg = tmp_path / f"{seed}.png", tmp_path / f"{seed}.jpg"
+        picture.save(png)
+        picture.save(jpg, quality=quality)
+        assert only_finding(png).verdict is Verdict.NORMAL, (seed, only_finding(png).score)
+        assert only_finding(jpg).verdict is Verdict.NORMAL, (seed, only_finding(jpg).score)
+
+
+def test_images_that_throw_a_test_off_are_not_judged(tmp_path):
+    picture = camera_like(size=(640, 480), seed=3)
+    picture.save(tmp_path / "once.jpg", quality=75)
+    with Image.open(tmp_path / "once.jpg") as image:
+        image.save(tmp_path / "resaved.jpg", quality=90)
+    resaved = only_finding(tmp_path / "resaved.jpg")
+    assert resaved.verdict is Verdict.CANT_JUDGE and "re-saved" in resaved.reason
+    assert resaved.score is None
+
+    stretched = np.clip(np.rint(np.array(picture) * 1.2 - 25), 0, 255).astype(np.uint8)
+    Image.fromarray(stretched).save(tmp_path / "stretched.png")
+    assert only_finding(tmp_path / "stretched.png").verdict is Verdict.CANT_JUDGE
+
+    small = camera_like(size=(96, 72), seed=3)
+    small.save(tmp_path / "small.png")
+    small.save(tmp_path / "small.jpg", quality=90)
+    assert only_finding(tmp_path / "small.png").verdict is Verdict.CANT_JUDGE
+    assert only_finding(tmp_path / "small.jpg").verdict is Verdict.CANT_JUDGE
+
+
+def test_crude_hiding_is_caught(covers, tmp_path):
+    rng = np.random.default_rng(0)
+    out = tmp_path / "out.png"
+    evaluate.png_crude(covers["PNG"], out, int(0.3 * open_carrier(covers["PNG"]).usable_count), rng, overwrite=True)
+    assert only_finding(out).verdict is Verdict.STRONG
+    out = tmp_path / "out.jpg"
+    evaluate.jpeg_crude(covers["JPEG"], out, int(0.4 * open_carrier(covers["JPEG"]).usable_count), rng)  # ~20%
+    assert only_finding(out).verdict is Verdict.STRONG
+
+
+# --- This tool -------------------------------------------------------------------------------
+
+# How far this tool's result at the safe limit may move each score from the original's. At this
+# image size (640 x 480) the run-to-run spread of the shift is about 0.1 points for SPA, 0.3% for
+# HCF and 0.9 points for calibration (12 runs each); the bounds are about 5 times that.
+#  - SPA: overwriting the same number of lowest bits moves it by 1.5 to 2.4 points, so the bound
+#    catches a change that starts overwriting bits.
+#  - HCF and calibration: at this size even plain +-1 changes of the same number of bits stay within
+#    their bounds (they stand out from this tool only in large photos; see PLAN.md), so these
+#    bounds catch only gross changes, such as many more values being changed.
+LARGEST_SHIFT = {"spa": 0.01, "hcf": 0.015, "calibration": 0.045}
+
+
+def scores(path):
+    carrier = open_carrier(path)
+    if carrier.kind == "JPEG":
+        return {"calibration": detect.calibration(carrier)}
+    pixels = carrier.rgb()
+    return {"spa": detect.spa(pixels), "hcf": detect.hcf(pixels)}
+
+
+@pytest.mark.parametrize("kind", ["PNG", "JPEG"])
+def test_this_tool_passes(kind, covers, tmp_path, fast_kdf):
+    cover = covers[kind]
+    carrier = open_carrier(cover)
+    core.hide(carrier, np.random.default_rng(0).bytes(core.safe_capacity(carrier)), PASSPHRASE, params=fast_kdf)
+    out = tmp_path / f"out{cover.suffix}"
+    carrier.save(out)
+    assert only_finding(out).verdict is only_finding(cover).verdict is Verdict.NORMAL
+
+    before, after = scores(cover), scores(out)
+    for name, bound in LARGEST_SHIFT.items():
+        if name in before:
+            shift = after[name] / before[name] - 1 if name == "hcf" else after[name] - before[name]
+            assert abs(shift) < bound, (name, shift)
+
+
+def test_the_spa_bound_catches_overwritten_bits(covers, tmp_path, fast_kdf):
+    """The control for ``test_this_tool_passes``: the same number of bits, overwritten."""
+    cover = covers["PNG"]
+    carrier = open_carrier(cover)
+    bits = 8 * core.safe_capacity(carrier)
+    out = tmp_path / "out.png"
+    evaluate.png_crude(cover, out, bits, np.random.default_rng(0), overwrite=True)
+    assert scores(out)["spa"] - scores(cover)["spa"] > 2 * LARGEST_SHIFT["spa"]

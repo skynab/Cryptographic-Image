@@ -14,18 +14,18 @@ reports the number of changed values, image quality (PSNR, SSIM) and classic det
 - cruder hiding methods of the same size, as controls. If a detector can't tell a crude control
   from the original either, its silence about this tool means little.
 
-Detectors:
-- PNG, "SPA": sample pairs analysis (Dumitrescu, Wu & Wang, 2003). Estimates the share of values
-  whose lowest bit was overwritten. Catches plain LSB replacement; built to miss +-1 changes.
-  It assumes natural-image statistics, so on some images it is offset even with nothing hidden:
-  always compare with the original's score.
-- PNG, "HCF": calibrated histogram characteristic function centre of mass (after Ker, 2005).
-  +-1 changes smooth the histogram of values a little; this compares the image's histogram with
-  that of a half-size copy of itself, which hardly feels the changes. Reported as the drop
-  relative to the original, in percent (more negative = more smoothing).
-- JPEG, "calibration": Fridrich's calibration (2002). Shifting the image by 4 pixels and
-  compressing it again gives an estimate of the original's coefficient counts; comparing them with
-  the image's own gives an estimate of the share of low-frequency values that were changed.
+Detectors (the first three are ``stego.detect``'s, which ``stego check`` will use too; see there):
+- PNG, "SPA": sample pairs analysis. Estimates the share of values whose lowest bit was
+  overwritten. Catches plain LSB replacement; built to miss +-1 changes. It assumes natural-image
+  statistics, so on some images it is offset even with nothing hidden: always compare with the
+  original's score.
+- PNG, "HCF": calibrated histogram characteristic function centre of mass. +-1 changes smooth the
+  histogram of values a little; this compares the image's histogram with that of a half-size copy
+  of itself, which hardly feels the changes. Reported as the change relative to the original, in
+  percent. Which way it moves depends on the image, so only its size means anything.
+- JPEG, "calibration": Fridrich's calibration. Shifting the image by 4 pixels and compressing it
+  again gives an estimate of the original's coefficient counts; comparing them with the image's own
+  gives an estimate of the share of low-frequency values that were changed.
 - Sturdy mode, "band alignment": a detector made for sturdy mode by someone who knows its band
   sizes (``stego.sturdy``). Sturdy mode moves values to the middles of bands, so it counts the
   non-zero values there, and reports how far above the original's count that is, in standard
@@ -43,14 +43,14 @@ import sys
 import tempfile
 from pathlib import Path
 
-import jpeglib
 import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from stego import core, dct, legacy, matrix, sturdy  # noqa: E402
 from stego.carriers import open_carrier  # noqa: E402
-from stego.carriers.jpeg import _coefficient_index, _read_coefficients  # noqa: E402
+from stego.carriers.jpeg import _coefficient_index  # noqa: E402
+from stego.detect import calibration, hcf, spa  # noqa: E402
 from stego.crypto import KdfParams, derive_position_key, pack, packed_size  # noqa: E402
 from stego.positions import KeyedShuffle, bytes_to_bits  # noqa: E402
 
@@ -88,64 +88,7 @@ def ssim(a: np.ndarray, b: np.ndarray, block: int = 8) -> float:
     return float(np.mean((2 * mx * my + c1) * (2 * cov + c2) / ((mx**2 + my**2 + c1) * (vx + vy + c2))))
 
 
-# --- PNG detectors ---------------------------------------------------------------------------
-
-
-def spa(pixels: np.ndarray) -> float:
-    """Estimated share of values with an overwritten lowest bit, averaged over the colors."""
-    estimates = []
-    for channel in np.moveaxis(pixels.reshape(*pixels.shape[:2], -1), 2, 0)[:3]:
-        u, v = channel[:, :-1].astype(np.int64).ravel(), channel[:, 1:].astype(np.int64).ravel()
-        even = v % 2 == 0
-        x = np.count_nonzero((even & (u < v)) | (~even & (u > v)))
-        y = np.count_nonzero((even & (u > v)) | (~even & (u < v)))
-        z = np.count_nonzero(u == v)
-        w = np.count_nonzero((u // 2 == v // 2) & (u != v))
-        a, b, c = (w + z) / 2, 2 * x - u.size, y - x
-        roots = np.roots([a, b, c]).real if a else np.array([-c / b])
-        estimates.append(float(roots.min()))
-    return float(np.mean(estimates))
-
-
-def _hcf_com(values: np.ndarray) -> float:
-    spectrum = np.abs(np.fft.fft(np.bincount(values.ravel(), minlength=256)))[1:129]
-    return float((np.arange(1, 129) * spectrum).sum() / spectrum.sum())
-
-
-def hcf(pixels: np.ndarray) -> float:
-    ratios = []
-    for channel in np.moveaxis(pixels.reshape(*pixels.shape[:2], -1), 2, 0)[:3]:
-        h, w = channel.shape[0] // 2 * 2, channel.shape[1] // 2 * 2
-        c = channel[:h, :w].astype(np.int64)
-        half = (c[0::2, 0::2] + c[0::2, 1::2] + c[1::2, 0::2] + c[1::2, 1::2]) // 4
-        ratios.append(_hcf_com(channel) / _hcf_com(half))
-    return float(np.mean(ratios))
-
-
-# --- JPEG detector ---------------------------------------------------------------------------
-
-
-def calibration(path: Path, scratch: Path) -> float:
-    """Estimated share of low-frequency luminance values changed (the F5-style model used here)."""
-    jpeg = _read_coefficients(Path(path).read_bytes())  # without the metadata, which can trip jpeglib up
-    table = jpeg.qt[0 if jpeg.quant_tbl_no is None else jpeg.quant_tbl_no[0]]
-    with Image.open(path) as image:
-        luma = np.array(image.convert("YCbCr"))[..., 0] if image.mode != "L" else np.array(image)
-    shifted = np.ascontiguousarray(luma[4:-4, 4:-4, None])
-    jpeglib.from_spatial(shifted, in_color_space=jpeglib.Colorspace.JCS_GRAYSCALE).write_spatial(
-        str(scratch), qt=table[None]
-    )
-    reference = jpeglib.read_dct(str(scratch)).Y
-    scale = (jpeg.Y.shape[0] * jpeg.Y.shape[1]) / (reference.shape[0] * reference.shape[1])
-    estimates = []
-    for i, j in [(0, 1), (1, 0), (1, 1)]:
-        seen = np.bincount(np.abs(jpeg.Y[..., i, j]).ravel(), minlength=4)[:4].astype(float)
-        expected = np.bincount(np.abs(reference[..., i, j]).ravel(), minlength=4)[:4] * scale
-        # Changing a share b of non-zero values: 1s become 2s, 2s become 1s, 3s become 2s.
-        direction = np.array([expected[2] - expected[1], expected[1] + expected[3] - expected[2]])
-        difference = np.array([seen[1] - expected[1], seen[2] - expected[2]])
-        estimates.append(direction @ difference / (direction @ direction))
-    return float(np.mean(estimates))
+# --- Sturdy mode's detector -----------------------------------------------------------------
 
 
 def band_alignment(path: Path) -> tuple[int, int]:
@@ -262,15 +205,14 @@ def evaluate(cover: Path, scratch_dir: Path, rng) -> None:
         return
 
     original = decoded(cover)
-    scratch = scratch_dir / "calibration.jpg"
 
     def scores(path: Path) -> str:
         if is_jpeg:
-            return f"calibration {100 * calibration(path, scratch):+7.3f}%"
-        pixels = decoded(path)
+            return f"calibration {100 * calibration(open_carrier(path)):+7.3f}%"
+        pixels = open_carrier(path).rgb()
         return f"SPA {100 * spa(pixels):+7.3f}%   HCF {100 * (hcf(pixels) / baseline_hcf - 1):+7.3f}%"
 
-    baseline_hcf = None if is_jpeg else hcf(original)
+    baseline_hcf = None if is_jpeg else hcf(carrier.rgb())
     print(f"  {'original':<34}{'':>21}  {scores(cover)}")
     sizes = sorted({min(47, capacity), capacity // 4, capacity} - {0})
     for size in sizes:

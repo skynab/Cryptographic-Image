@@ -1,4 +1,4 @@
-"""The evaluation tool's detectors must actually detect crude hiding, or its reports mean nothing."""
+"""The evaluation tool's report and helpers. Its detectors are ``stego.detect``'s (tests/test_detect.py)."""
 
 import sys
 from pathlib import Path
@@ -24,24 +24,6 @@ def overwrite_lowest_bits(pixels, share, rng):
     where = rng.choice(flat.size, int(share * flat.size), replace=False)
     flat[where] = (flat[where] & 0xFE) | rng.integers(0, 2, where.size).astype(np.uint8)
     return flat.reshape(pixels.shape)
-
-
-def test_spa_estimates_the_overwritten_share(pixels):
-    rng = np.random.default_rng(0)
-    assert abs(evaluate.spa(pixels)) < 0.03
-    assert abs(evaluate.spa(overwrite_lowest_bits(pixels, 0.2, rng)) - 0.2) < 0.04
-
-
-def test_calibration_rises_when_jpeg_values_change(tmp_path):
-    rng = np.random.default_rng(0)
-    cover = tmp_path / "cover.jpg"
-    natural_like(size=(512, 384), seed=3).save(cover, quality=85)
-    changed = tmp_path / "changed.jpg"
-    count = evaluate.open_carrier(cover).usable_count
-    evaluate.jpeg_crude(cover, changed, int(0.2 * count), rng)  # about 10% of values change
-    before = evaluate.calibration(cover, tmp_path / "scratch.jpg")
-    after = evaluate.calibration(changed, tmp_path / "scratch.jpg")
-    assert after - before > 0.03
 
 
 def test_quality_scores_of_identical_images(pixels):

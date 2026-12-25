@@ -34,6 +34,14 @@ def natural_like(size: tuple[int, int] = (1024, 768), seed: int = 0) -> Image.Im
     return Image.fromarray(np.clip(image, 0, 255).astype(np.uint8))
 
 
+def camera_like(size: tuple[int, int] = (640, 480), seed: int = 0) -> Image.Image:
+    """``natural_like`` made at twice the size and shrunk, which smooths its finest detail as a
+    camera's lens and processing do. Saved as a JPEG, it scores like a real photo on calibration
+    (``stego.detect``); ``natural_like`` itself scores far outside that range."""
+    width, height = size
+    return natural_like(size=(2 * width, 2 * height), seed=seed).resize(size, Image.LANCZOS)
+
+
 def quiet_left_busy_right(size: tuple[int, int] = (320, 240), seed: int = 0) -> Image.Image:
     """Mid-gray with faint noise on the left half and strong texture on the right half."""
     rng = np.random.default_rng(seed)

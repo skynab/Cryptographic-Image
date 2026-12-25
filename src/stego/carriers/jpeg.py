@@ -154,6 +154,11 @@ class JpegCarrier:
         """The brightness channel's quantization table: the smallest change of each DCT value."""
         return self._tables()[0].astype(np.float64)
 
+    def luma_coefficients(self) -> np.ndarray:
+        """The brightness channel's stored DCT values as they are now, (rows, columns, 8, 8) int16.
+        A view: for reading only (``stego.detect``)."""
+        return self._planes()[0]
+
     def rgb(self) -> np.ndarray:
         """The picture as a decoder shows it now: (height, width, 3) uint8, or (height, width) for
         grayscale. As long as nothing has changed, that is libjpeg's own decoding (through Pillow);

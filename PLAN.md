@@ -440,6 +440,103 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
   - Speed: a short message takes 0.4–6 s to hide depending on size, and a message
     at the limit of an 18 MP photo (53 KB) about 30 s. Reading takes under 3 s.
 
+**Steps 9a–9f: checking images for hidden data.** Well-known detection tests, run
+from the command line and the window, on any image and on every result before it
+is saved. They are a self-test (this tool's results should look untouched to every
+test it ships, while cruder methods get caught) and a way to check images from
+elsewhere. Ground rules:
+
+- **One image at a time.** A check needs only the image being checked. Comparing an
+  original with its result stays in `tools/evaluate.py`, since a command for that
+  would encourage keeping both. The one exception is the check while hiding (9d),
+  which uses the original only in memory, before it is gone.
+- **Scores against a measured normal range, not proof.** Each test gives a number,
+  the kind of hiding it is built to catch, and where the number falls among
+  untouched images. "Nothing found" never means "nothing hidden": most of these
+  tests are built to miss careful hiding like this tool's.
+- **No passphrases, no confirmation.** A check never tries to read a message and
+  gives the same kind of answer for every image, so the tool still never confirms
+  that one of its messages is there.
+- **No new dependencies** in anything shipped.
+
+- [ ] **9a. Detection tests in the package, for one image.** Move SPA, calibrated
+  HCF and Fridrich calibration from `tools/evaluate.py` into `src/stego/detect.py`,
+  working on an opened carrier rather than a file, so they can run on a result in
+  memory before it is saved. `tools/evaluate.py` then uses them from there.
+  - Each test returns a score, what it targets and a verdict: within the range of
+    untouched images, unusual, or far outside it (naming what the test catches,
+    such as "looks like overwritten lowest bits").
+  - The ranges are measured on untouched images: the synthetic test pictures and
+    the ten real camera photos, at several JPEG qualities. This matters: two
+    untouched images scored −12.5 and +42.9 on calibration in step 7, so on a single
+    image it can only catch heavy hiding.
+  - Self-test (`tests/test_detect.py`): crude controls (lowest-bit overwrite, plain
+    ±1 anywhere, step 5's JPEG changes) at moderate amounts are flagged; untouched
+    images aren't; and this tool's results at the safe limit, in both modes and
+    both formats, stay in the normal range, with their shift from the original
+    within the run-to-run spread measured in step 8a. That last test fails if a
+    later change makes the tool easier to catch.
+- [ ] **9b. More classic tests,** the ones other checking tools run, so that
+  "nothing found" covers the usual ground. Each gets a crude control in
+  `tools/evaluate.py` that it must catch:
+  - **Chi-square attack** (Westfeld & Pfitzmann, 1999) on PNG values and on JPEG
+    coefficients, where it catches JSteg-style hiding (lowest bits of DCT values
+    overwritten; a new control). Also run on growing parts of the image from the
+    top, which catches tools that write from the start.
+  - **RS analysis** (Fridrich, Goljan & Du, 2001): a second estimate of how much
+    is hidden by overwriting lowest bits, beside SPA.
+  - **ALE**, the amplitude of local extrema (Zhang, Cox & Doërr, 2007): aimed at
+    ±1 changes, the kind this tool makes in PNGs.
+- [ ] **9c. `stego check` and a "Check an image" page.** `stego check photo.jpg
+  [more ...]` prints one line per test: what it looks for, the score, the normal
+  range and the verdict. The window gets a fourth page showing the same, worked out
+  in the background with the progress bar. Texts are shared through
+  `src/stego/notes.py`, including a line on what a result does and doesn't mean.
+  Possibly also the image's lowest bits drawn as a picture (Westfeld & Pfitzmann's
+  "visual attack"), which shows crude hiding at a glance.
+- [ ] **9d. Every result checked before it is saved.** Hiding already holds the
+  original in memory, so the tests run on it and on the result before anything is
+  written, and the shift is reported: "the tests see no change beyond what
+  untouched images vary by", or which moved and by how much. Knowing the image's
+  own starting point makes this far more sensitive than a one-image check. Nothing
+  extra is written.
+  - Reported, not refused, to start with: at the limit the shifts are within
+    run-to-run noise already. Whether a large shift should block saving (as sturdy
+    mode's self-check does) is decided after measuring.
+  - On by default in both the command line and the window, if it adds no more
+    than a second or two to a 12 MP photo (to be measured).
+- [ ] **9e. Tests that know how this tool works.** The person checking may know the
+  method, only not the passphrase.
+  - **Sturdy mode's band alignment without the original.** Today's test needs the
+    original's count. Measuring the picture shifted by 4 pixels puts sturdy mode's
+    changes off the 8x8 grid and gives the image's own expected count; the excess
+    over it is the score. To check: untouched real photos score near zero. Sturdy
+    mode at its limit is expected to be flagged, as step 8d says it is noticeable.
+  - **File structure**, which forensic tools look at besides the values: data
+    after the image's end (other than camera previews), a header layout unlike any
+    camera's, a progressive photo now baseline, a camera's name in the metadata
+    with standard encoder tables, a PNG whose compression differs from its
+    encoder's, or a `--fit` result (quality-95 standard tables, no camera
+    details). Shown as notes, not verdicts: ordinary re-saved photos have most of
+    these too.
+- [ ] **9f. A modern detector, as a developer tool.** Step 8a's cost functions were
+  designed against machine-learning detectors, which this project couldn't run.
+  This step runs one:
+  - Features: SPAM (Pevný, Bas & Fridrich, 2010) for PNG and DCTR (Holub &
+    Fridrich, 2015) for JPEG. Classifier: the ensemble of Fisher linear
+    discriminants used in research (Kodovský, Fridrich & Holub, 2012). All short
+    in numpy.
+  - Trained on thousands of 512 × 512 crops of untouched photos and the same crops
+    with messages at 2%, 1% and 0.5% of usable values. Reported as the usual error
+    rate (the average of misses and false alarms; 50% is guessing), for this tool,
+    layout 1 and the crude controls, as in the earlier tables.
+  - This answers whether the 2% safe limit holds against a modern detector.
+  - Stays in `tools/`: a detector trained on one set of photos raises false alarms
+    on other cameras' photos, so `stego check` would mislead. Deep-learning
+    detectors (SRNet and the like) need PyTorch and a GPU and are out of scope.
+  - Needs a source of photos, own or a public research set (BOSSbase, ALASKA2), to
+    be decided at that step.
+
 ## Commands
 
 ```
