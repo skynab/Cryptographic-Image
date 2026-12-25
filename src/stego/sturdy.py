@@ -62,6 +62,7 @@ from stego import ecc, stc
 from stego.dct import MATRIX, luma_of
 from stego.errors import CapacityError, NotFoundError, StegoError
 from stego.positions import KeyedShuffle, bits_to_bytes, bytes_to_bits
+from stego.progress import Report, nothing, part
 
 FREQUENCIES = ((0, 1), (1, 0), (2, 0), (1, 1), (0, 2), (0, 3), (1, 2), (2, 1), (3, 0))  # (row, column)
 _ROWS = np.array([u for u, _ in FREQUENCIES])
@@ -120,9 +121,17 @@ def capacity(carrier, *, prefix_size: int = 38, tag_size: int = 16, check: bool 
     return max(0, ecc.largest_fitting(room, PAYLOAD_REDUNDANCY) - tag_size) if room > 0 else 0
 
 
-def hide(carrier, packed: bytes, position_key: bytes, prefix_size: int, rng: np.random.Generator) -> int:
+def hide(
+    carrier,
+    packed: bytes,
+    position_key: bytes,
+    prefix_size: int,
+    rng: np.random.Generator,
+    progress: Report = nothing,
+) -> int:
     """Hide ``packed`` (a packed message whose first ``prefix_size`` bytes are the salt or one-time
     key and the header), checking that it survives re-saving. Returns the number of values changed.
+    ``progress`` hears how far along it is; the shares of each step come from timing large photos.
     """
     if (reason := problem(carrier)) is not None:
         raise StegoError(reason)
@@ -147,6 +156,7 @@ def hide(carrier, packed: bytes, position_key: bytes, prefix_size: int, rng: np.
     costs = ((targets - values) * weights) ** 2
     bits = (costs[1] < costs[0]).astype(np.int64)  # the cheaper one is kept unless flipped
     flip_costs = np.abs(costs[1] - costs[0])
+    progress(0.15)
 
     columns = layout.columns(0, used)
     flipped = np.zeros(used, dtype=bool)
@@ -166,16 +176,24 @@ def hide(carrier, packed: bytes, position_key: bytes, prefix_size: int, rng: np.
         problems.append((cheapest.reshape(len(wanted), stc.TYPES), wanted ^ hidden))
         winners.append(winner)
         start = stop
-    for winner, flips in zip(winners, stc.solve_together(problems)):
+    for winner, flips in zip(winners, stc.solve_together(problems, part(progress, 0.15, 0.57))):
         flipped[winner[flips.reshape(-1)]] = True
 
     final = targets[bits ^ flipped, np.arange(used)]
-    changed = _apply(carrier, grid, spots, values, final, rng)
-    _check(carrier, layout, prefix_size, len(parts[1]))
+    changed = _apply(carrier, grid, spots, values, final, rng, part(progress, 0.57, 0.83))
+    _check(carrier, layout, prefix_size, len(parts[1]), part(progress, 0.83, 1))
     return changed
 
 
-def _apply(carrier, grid: _Grid, spots: np.ndarray, values: np.ndarray, final: np.ndarray, rng) -> int:
+def _apply(
+    carrier,
+    grid: _Grid,
+    spots: np.ndarray,
+    values: np.ndarray,
+    final: np.ndarray,
+    rng,
+    progress: Report = nothing,
+) -> int:
     """Move each spot's value to ``final``; returns how many values changed.
 
     The values that count are those of the picture as decoded, with its colors rounded and kept
@@ -186,14 +204,17 @@ def _apply(carrier, grid: _Grid, spots: np.ndarray, values: np.ndarray, final: n
     changed = np.zeros(len(spots), dtype=bool)
     moved = np.flatnonzero(final != values)
     changed[moved] = _change(carrier, grid, spots[moved], final[moved] - values[moved], rng)
+    progress(1 / (_PASSES + 1))
     band = BANDS[spots % len(FREQUENCIES)]
-    for _ in range(_PASSES):
+    for done in range(1, _PASSES + 1):
         left = final - grid.values_of(carrier, spots)
         again = np.flatnonzero(np.abs(left) > _TOLERANCE / 2 * band)
         if not again.size:
             break
         deltas = np.clip(left[again], -band[again] / 2, band[again] / 2)
         changed[again] |= _change(carrier, grid, spots[again], deltas, rng)
+        progress((done + 1) / (_PASSES + 1))
+    progress(1.0)
     return int(changed.sum())
 
 
@@ -355,10 +376,12 @@ class _Reader:
         return data
 
 
-def _check(carrier, layout: _Layout, prefix_size: int, payload_size: int) -> None:
+def _check(
+    carrier, layout: _Layout, prefix_size: int, payload_size: int, progress: Report = nothing
+) -> None:
     """Re-save the result in memory at each of CHECK_QUALITIES, and read the message back."""
     rgb = carrier.rgb()
-    for quality in CHECK_QUALITIES:
+    for number, quality in enumerate(CHECK_QUALITIES, 1):
         encoded = io.BytesIO()
         Image.fromarray(rgb).save(encoded, format="JPEG", quality=quality)
         with Image.open(encoded) as resaved:
@@ -372,6 +395,7 @@ def _check(carrier, layout: _Layout, prefix_size: int, payload_size: int) -> Non
         for report in reader.report:
             if any(_CHECK_MARGIN * e > c for e, c in zip(report.errors, report.correctable)):
                 raise StegoError(_FAILED_CHECK)
+        progress(number / len(CHECK_QUALITIES))
 
 
 def _luma(picture: np.ndarray) -> np.ndarray:

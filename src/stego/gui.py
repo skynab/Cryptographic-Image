@@ -200,8 +200,12 @@ class _Page:
     def set_status(self, text: str, *, error: bool = False) -> None:
         self.status.configure(text=text, foreground=_ERROR if error else "")
 
-    def _in_background(self, work, done, message: str) -> None:
-        """Run ``work()`` on another thread, then ``done(result)`` back on the window's thread."""
+    def _in_background(self, work, done, message: str, *, measured: bool = False) -> None:
+        """Run ``work()`` on another thread, then ``done(result)`` back on the window's thread.
+
+        With ``measured``, ``work(report)`` gets a function to report how far along it is (0 to 1),
+        and the progress bar shows it; otherwise the bar just shows that something is happening.
+        """
         self.busy = True
         was_disabled = [button.instate(["disabled"]) for button in self._buttons]
         for button in self._buttons:
@@ -211,21 +215,28 @@ class _Page:
         self.set_status(message)
         outcome: dict = {}
 
+        def report(share: float) -> None:  # on the work's thread: only leave the number for check()
+            outcome["share"] = max(share, outcome.get("share", 0.0))
+
         def run() -> None:
             try:
-                outcome["result"] = work()
+                outcome["result"] = work(report) if measured else work()
             except Exception as error:  # reported in the window below
                 outcome["error"] = error
 
         thread = threading.Thread(target=run, daemon=True)
         thread.start()
+        shown: list[int] = []
 
         def check() -> None:
             if thread.is_alive():
+                if "share" in outcome:
+                    self._show_share(outcome["share"], message, shown)
                 self.frame.after(50, check)
                 return
             self.busy = False
             self.progress.stop()
+            self.progress.configure(mode="indeterminate", value=0)
             self.progress.grid_remove()
             for button, disabled in zip(self._buttons, was_disabled):
                 button.state(["disabled"] if disabled else ["!disabled"])
@@ -239,6 +250,16 @@ class _Page:
                 done(outcome["result"])
 
         self.frame.after(50, check)
+
+    def _show_share(self, share: float, message: str, shown: list[int]) -> None:
+        percent = int(100 * share)
+        if not shown:  # the first report: from "busy" to a bar that fills up
+            self.progress.stop()
+            self.progress.configure(mode="determinate", maximum=100)
+        if not shown or percent != shown[0]:
+            shown[:] = [percent]
+            self.progress.configure(value=percent)
+            self.set_status(f"{message} {percent}%")
 
 
 @dataclass(frozen=True)
@@ -471,11 +492,13 @@ class HidePage(_Page):
             self.set_status(str(error), error=True)
             return
 
-        def work():
+        def work(report):
             if recipient is not None:
-                result = core.hide_for(carrier, message, recipient, sturdy=sturdy)
+                result = core.hide_for(carrier, message, recipient, sturdy=sturdy, progress=report)
             else:
-                result = core.hide(carrier, message, passphrase, params=self.app.params, sturdy=sturdy)
+                result = core.hide(
+                    carrier, message, passphrase, params=self.app.params, sturdy=sturdy, progress=report
+                )
             carrier.save(output)
             return result
 
@@ -489,7 +512,7 @@ class HidePage(_Page):
                 summary += " Only the owner of the private key for that public key can read it."
             self.set_status(f"{summary}\n\n{notes.AFTER_HIDING_STURDY if sturdy else notes.AFTER_HIDING}")
 
-        self._in_background(work, done, "Hiding the message. This can take a few seconds…")
+        self._in_background(work, done, "Hiding the message…", measured=True)
 
 
 class ReadPage(_Page):

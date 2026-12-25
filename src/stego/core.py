@@ -58,6 +58,7 @@ from stego.crypto import (
     unpack_with,
 )
 from stego.errors import CapacityError, NotFoundError, UnsupportedImageError
+from stego.progress import Report, nothing, part
 from stego.positions import KeyedShuffle, bits_to_bytes, bytes_to_bits
 
 PREFIX_SIZE = SALT_SIZE + HEADER_SIZE  # the part read before the payload's size is known
@@ -128,10 +129,13 @@ def hide(
     params: KdfParams = DEFAULT_KDF,
     rng: np.random.Generator | None = None,
     sturdy: bool = False,
+    progress: Report = nothing,
 ) -> HideResult:
+    """Hide ``message`` with ``passphrase``. ``progress`` hears how far along it is (0 to 1)."""
     check_fits(carrier, message, sturdy=sturdy)
     packed = pack(message, passphrase, params=params)
-    return _hide(carrier, packed, derive_position_key(passphrase, params), PREFIX_SIZE, rng, sturdy)
+    position_key = derive_position_key(passphrase, params)
+    return _hide(carrier, packed, position_key, PREFIX_SIZE, rng, sturdy, progress)
 
 
 def hide_for(
@@ -141,18 +145,27 @@ def hide_for(
     *,
     rng: np.random.Generator | None = None,
     sturdy: bool = False,
+    progress: Report = nothing,
 ) -> HideResult:
     """Hide ``message`` for whoever holds the private key of the public key ``recipient``."""
     check_fits(carrier, message, for_key=True, sturdy=sturdy)
     packed = pack_for(message, recipient)
-    return _hide(carrier, packed, key_position_key(recipient), KEY_PREFIX_SIZE, rng, sturdy)
+    return _hide(carrier, packed, key_position_key(recipient), KEY_PREFIX_SIZE, rng, sturdy, progress)
 
 
 def _hide(
-    carrier: Carrier, packed: bytes, position_key: bytes, prefix_size: int, rng, sturdy: bool = False
+    carrier: Carrier,
+    packed: bytes,
+    position_key: bytes,
+    prefix_size: int,
+    rng,
+    sturdy: bool = False,
+    progress: Report = nothing,
 ) -> HideResult:
+    progress(0.02)  # encrypted; the shares below come from timing large photos
+    rng = rng or np.random.default_rng()
     if sturdy:
-        changed = sturdy_mode.hide(carrier, packed, position_key, prefix_size, rng or np.random.default_rng())
+        changed = sturdy_mode.hide(carrier, packed, position_key, prefix_size, rng, part(progress, 0.02, 1))
         return HideResult(hidden_bytes=len(packed), values_changed=changed, sturdy=True)
     shuffle = _shuffle(position_key, carrier.spot_count)
     size = shuffle.range_size
@@ -162,14 +175,17 @@ def _hide(
     parts = [bits[: 8 * prefix_size], bits[8 * prefix_size :]]
 
     lsbs, costs = carrier.lsbs(), carrier.costs()
+    progress(0.07)
+    planning = part(progress, 0.07, 0.99)
     try:
-        spots = _plan(lsbs, costs, shuffle, regions, parts, _candidate_share(regions, shuffle))
+        spots = _plan(lsbs, costs, shuffle, regions, parts, _candidate_share(regions, shuffle), planning)
     except stc.Unsolvable:  # some block had no candidates at all; look at every spot instead
         try:
-            spots = _plan(lsbs, costs, shuffle, regions, parts, 1.0)
+            spots = _plan(lsbs, costs, shuffle, regions, parts, 1.0, planning)
         except stc.Unsolvable:
             raise CapacityError("The message can't be hidden in this image. Try another image.") from None
-    changed = carrier.change(spots, rng or np.random.default_rng())
+    changed = carrier.change(spots, rng)
+    progress(1.0)
     return HideResult(hidden_bytes=len(packed), values_changed=changed)
 
 
@@ -254,6 +270,7 @@ def _plan(
     regions: list[Region],
     parts: list[np.ndarray],
     share: float,
+    progress: Report = nothing,
 ) -> np.ndarray:
     """The spots to change so that each region hides its part of the bits."""
     count = int(np.ceil(share * len(costs)))
@@ -263,6 +280,7 @@ def _plan(
         candidate = costs <= np.partition(costs, count - 1)[count - 1]
     spots = np.flatnonzero(candidate | (lsbs == 1))
     positions = shuffle.scatter(spots)
+    progress(0.25)
     odd = lsbs[spots] == 1
     spot_costs = costs[spots]
     is_candidate = candidate[spots]
@@ -282,7 +300,8 @@ def _plan(
 
         problems.append((cheapest.reshape(region.blocks, stc.TYPES), bits ^ stc.syndrome(values)))
         winners.append(winner)
-    flips = stc.solve_together(problems)
+    progress(0.58)
+    flips = stc.solve_together(problems, part(progress, 0.58, 1))
     return np.concatenate([winner[flip.reshape(-1)] for winner, flip in zip(winners, flips)])
 
 

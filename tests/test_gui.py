@@ -334,3 +334,28 @@ def test_sturdy_mode_can_shrink_the_image_first(app, tmp_path, monkeypatch, fast
     page.sturdy_check.invoke()  # shrinking only happens in sturdy mode
     info = page.cover_info.cget("text")
     assert "It can safely hide up to" in info and "shrunk" not in info
+
+
+def test_hiding_shows_how_far_along_it_is(app, cover, tmp_path, monkeypatch, fast_kdf):
+    real_hide = core.hide
+
+    def slow_hide(*args, progress, **options):
+        progress(0.5)
+        time.sleep(0.3)  # long enough for the window to show it
+        return real_hide(*args, progress=progress, **options)
+
+    monkeypatch.setattr(gui.core, "hide", slow_hide)
+    page = fill_hide_page(app, monkeypatch, cover)
+    seen, set_status = [], page.set_status
+
+    def recording(text, **options):  # each status, with the bar's mode at the time
+        seen.append((text, str(page.progress.cget("mode"))))
+        set_status(text, **options)
+
+    monkeypatch.setattr(page, "set_status", recording)
+    choose(monkeypatch, tmp_path / "out.png")
+    page.hide_button.invoke()
+    finish(app)
+    assert ("Hiding the message… 50%", "determinate") in seen
+    assert "Hid 48 bytes" in status(page)
+    assert str(page.progress.cget("mode")) == "indeterminate"  # ready for work that can't measure itself

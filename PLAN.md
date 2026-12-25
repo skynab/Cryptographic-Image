@@ -370,6 +370,18 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
   - Starting takes about 3 s (the program unpacks itself each time); the first
     start on a computer took 14 s, while Windows checked the new files. The
     programs aren't signed, so SmartScreen warns about downloaded copies.
+- [x] **8g. Progress on long hides.** Hiding near the limit takes 8-12 s in a
+  12 MP photo. The command line now shows "Hiding the message… 45%" on one line
+  that keeps being rewritten (only on a terminal, so piped or saved output stays
+  clean), and the window's busy bar fills up with the percentage beside it.
+  - `src/stego/progress.py`: a report is a function taking the share done; long
+    steps get a report for their own part. Hiding reports after encrypting, after
+    the costs, after scattering the spots and after each batch of 32 trellis
+    segments; sturdy mode after measuring the picture, each trellis batch, each
+    correction pass and each test re-save.
+  - The shares come from timing both modes at the limit of a 12 MP photo; the bar
+    then stays within about 3% (normal mode) and 8% (sturdy mode) of the time
+    actually gone by.
 - [x] **Real camera photos.** Ten JPEGs from five camera makes (Apple, Canon,
   Kodak, Fujifilm, Google Pixel; 1.4 to 20 MP), read only, never changed. Most
   had been resized or re-saved by websites, so they are real photographs but not

@@ -27,6 +27,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from stego.progress import Report, nothing
+
 HEIGHT = 7  # hidden bits each block influences
 STATES = 1 << HEIGHT
 TYPES = 1 << (HEIGHT - 2)  # column values with the lowest and highest bit set
@@ -79,8 +81,11 @@ def solve(costs: np.ndarray, target: np.ndarray) -> np.ndarray:
     return solve_together([(costs, target)])[0]
 
 
-def solve_together(problems: list[tuple[np.ndarray, np.ndarray]]) -> list[np.ndarray]:
-    """``solve`` for several independent (costs, target) pairs, in the time of the longest one."""
+def solve_together(
+    problems: list[tuple[np.ndarray, np.ndarray]], progress: Report = nothing
+) -> list[np.ndarray]:
+    """``solve`` for several independent (costs, target) pairs, in the time of the longest one.
+    ``progress`` hears how far along it is after each batch of segments."""
     bounds, offset = [0], 0
     for costs, target in problems:
         if np.shape(costs) != (len(target), TYPES):
@@ -91,8 +96,10 @@ def solve_together(problems: list[tuple[np.ndarray, np.ndarray]]) -> list[np.nda
     target = np.concatenate([np.asarray(t, dtype=np.int64) for _, t in problems])
     bounds = np.array(bounds, dtype=np.int64)
     flips = np.zeros(costs.shape, dtype=bool)
-    for first in range(0, len(bounds) - 1, _BATCH):
+    segments = len(bounds) - 1
+    for first in range(0, segments, _BATCH):
         _solve_segments(costs, target, bounds[first : first + _BATCH + 1], flips)
+        progress(min(first + _BATCH, segments) / segments)
     return np.split(flips, np.cumsum([len(t) for _, t in problems])[:-1])
 
 

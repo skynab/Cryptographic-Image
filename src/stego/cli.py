@@ -115,6 +115,30 @@ def _check_output(path: Path, force: bool) -> None:
         raise StegoError(f"{path} already exists. Choose another name, or add --force to replace it.")
 
 
+class _ProgressLine:
+    """How far along hiding is, as "Hiding the message… 45%" on one line that keeps being
+    rewritten. Only on a terminal: piped or saved output gets none of it."""
+
+    def __init__(self, label: str = "Hiding the message…"):
+        self._stream = sys.stderr
+        self._label = label
+        self._shown: int | None = None
+        self._active = self._stream.isatty()
+
+    def __call__(self, share: float) -> None:
+        percent = int(100 * share)
+        if not self._active or (self._shown is not None and percent <= self._shown):
+            return  # a step that starts over (rare) doesn't move the line back
+        self._shown = percent
+        self._stream.write(f"\r{self._label} {percent}%")
+        self._stream.flush()
+
+    def clear(self) -> None:
+        if self._shown is not None:
+            self._stream.write("\r" + " " * (len(self._label) + 5) + "\r")
+            self._stream.flush()
+
+
 def _print_warnings(carrier) -> None:
     for warning in carrier.warnings:
         print(f"Note: {warning}")
@@ -163,11 +187,16 @@ def _embed(args: argparse.Namespace) -> int:
         print(summary)
     _print_warnings(carrier)
 
-    if recipient is not None:
-        result = core.hide_for(carrier, message, recipient, sturdy=args.sturdy)
-    else:
-        result = core.hide(carrier, message, _ask_passphrase(confirm=True), sturdy=args.sturdy)
-    carrier.save(output)
+    passphrase = _ask_passphrase(confirm=True) if recipient is None else None
+    progress = _ProgressLine()
+    try:
+        if recipient is not None:
+            result = core.hide_for(carrier, message, recipient, sturdy=args.sturdy, progress=progress)
+        else:
+            result = core.hide(carrier, message, passphrase, sturdy=args.sturdy, progress=progress)
+        carrier.save(output)
+    finally:
+        progress.clear()
     print(notes.hiding_summary(len(message), output, result, carrier))
     print(notes.AFTER_HIDING_STURDY if args.sturdy else notes.AFTER_HIDING)
     return 0
