@@ -1,0 +1,19 @@
+Metadata-Version: 2.4
+Name: cryptographic-image
+Version: 0.1.0
+Summary: Encrypt a message and hide it inside an image.
+License-Expression: BSD-3-Clause
+Requires-Python: >=3.11
+Description-Content-Type: text/markdown
+License-File: LICENSE
+Requires-Dist: cryptography>=42
+Requires-Dist: argon2-cffi>=23.1
+Requires-Dist: Pillow>=10
+Requires-Dist: numpy>=1.26
+Requires-Dist: jpeglib>=1.0
+Provides-Extra: dev
+Requires-Dist: pytest>=8; extra == "dev"
+Dynamic: license-file
+
+# Cryptographic-Image
+Small project for making a program that takes messages, encrypts them, embeds that information into an image, then alternately allows you to decrypt an image.
