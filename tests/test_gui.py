@@ -363,3 +363,65 @@ def test_hiding_shows_how_far_along_it_is(app, cover, tmp_path, monkeypatch, fas
 
 def test_the_window_has_its_own_icon(app):
     assert app._icon is not None and (app._icon.width(), app._icon.height()) == (256, 256)
+
+
+# --- Looks ---------------------------------------------------------------------------------
+
+
+def bar_kind(page):
+    """What the status bar shows: None while hidden, else "Info", "Success" or "Critical"."""
+    if page.status_bar.winfo_manager() != "grid":
+        return None
+    return str(page.status_bar.cget("style")).split(".")[0]
+
+
+def test_the_status_bar_says_how_it_went(app, cover, tmp_path, monkeypatch):
+    page = fill_hide_page(app, monkeypatch, cover, repeat="something else")
+    assert bar_kind(page) is None  # nothing to say yet
+    page.hide_button.invoke()
+    assert bar_kind(page) == "Critical"
+    assert str(page.status_icon.cget("image")[0]) == str(app.theme.icons["Critical"])
+
+    page.repeat.set(PASS)
+    choose(monkeypatch, tmp_path / "out.png")
+    page.hide_button.invoke()
+    assert bar_kind(page) == "Info"  # while working
+    finish(app)
+    assert bar_kind(page) == "Success" and "Hid 48 bytes" in status(page)
+
+    page.set_status("")
+    assert bar_kind(page) is None
+
+
+def test_notes_take_no_room_until_they_have_something_to_say(app, cover, monkeypatch):
+    page = app.hide_page
+    assert page.cover_info.winfo_manager() == "" and page.size.winfo_manager() == ""
+    fill_hide_page(app, monkeypatch, cover)
+    page._update_size()
+    assert page.cover_info.winfo_manager() == "grid" and page.size.winfo_manager() == "grid"
+    page.passphrase.set("short")
+    assert page.passphrase_note.winfo_manager() == "grid"
+    page.lock.set("key")
+    page._lock_changed()
+    assert page.passphrase_note.winfo_manager() == ""  # hidden with its group, though it has text
+
+
+def test_each_page_has_one_main_button_in_the_accent_color(app):
+    main = {page: [b for b in page._buttons if str(b.cget("style")) == "Accent.TButton"] for page in app.pages}
+    assert main == {
+        app.hide_page: [app.hide_page.hide_button],
+        app.read_page: [app.read_page.read_button],
+        app.keys_page: [app.keys_page.make_button],
+    }
+
+
+def test_the_look_is_made_once_per_window(app, root):
+    assert gui.theme.apply(root) is app.theme
+    assert app.theme.style.theme_use() == "stego"
+    assert {"Card.border", "Entry.field", "Accent.Button.border"} <= set(app.theme.style.element_names())
+    assert app.theme.px(16) == round(16 * root.winfo_fpixels("1i") / 96)
+
+
+def test_field_labels_line_up_across_cards(app):
+    widths = {int(card.grid_columnconfigure(0, "minsize")) for page in app.pages for card in page.cards}
+    assert len(widths) == 1 and widths.pop() >= max(l.winfo_reqwidth() for l in app.hide_page.field_labels)

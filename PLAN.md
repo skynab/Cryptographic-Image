@@ -388,6 +388,25 @@ payload  n+16 bytes  encrypted: message (zlib-compressed when smaller) + tag(16)
   and `src/stego/icon.png` for the window's title bar and taskbar, in place of
   Tk's feather. The .exe files' properties now say "Cryptographic Image" (and
   "(command line)"), version 0.1.0, taken from `pyproject.toml` when building.
+- [x] **8i. The window's look, after Windows 11's design specs.** Done in
+  `src/stego/theme.py`, with no new dependencies (Pillow draws the shapes):
+  - Values from Microsoft's design guidance for Windows apps: Segoe UI Variable
+    (Segoe UI on Windows 10), body text 14 px and notes 12 px; 8 px between
+    controls, 12 px between a control and its label and between cards, 16 px inside
+    cards; corners of 4 px on controls and 8 px on cards. Colors are WinUI's
+    light-theme tokens (`Common_themeresources_any.xaml`), blended onto the surface
+    under them, and the accent color is the one chosen in Windows' settings.
+  - Each page's fields sit on cards over a plain base. The tabs are plain text, the
+    chosen one underlined in the accent color. Text boxes get a darker lower edge,
+    which turns to the accent color while typing. Each page has one button in the
+    accent color, for what the page is for.
+  - The status line became a tinted bar with an icon, as Windows' info bars are:
+    gray with an accent-colored "i" while working, green when done, red for a
+    problem, and hidden when there's nothing to say. Notes under fields take no
+    room while empty, and text wraps to the space it has.
+  - Tk can't round corners, so each shape is a small picture that ttk stretches. The
+    stretched middle is 64 px wide: ttk repeats it to fill, and a 2 px middle made the
+    first draw take 20 s. Everything scales with the screen (checked at 150%).
 - [x] **Fix: output sent to a file.** `stego extract out.jpg > message.txt` failed
   with an error for a message with arrows, emoji or most non-Latin scripts, and any
   command did for a file name with them: Windows writes redirected output in its

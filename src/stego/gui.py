@@ -22,15 +22,14 @@ from importlib import resources
 from pathlib import Path
 from tkinter import filedialog, ttk
 
-from stego import core, keys, notes
+from stego import core, keys, notes, theme
 from stego.carriers import open_carrier
 from stego.crypto import DEFAULT_KDF, KEY_OVERHEAD, OVERHEAD, KdfParams, packed_size
 from stego.errors import StegoError
 
-_PAD = 8
-_WRAP = 540  # pixels at which notes and status messages wrap
-_ERROR = "#b00020"
-_WARNING = "#8a5a00"
+_WRAP = 380  # epx at which notes and status messages wrap, until they know how much room they have
+_ERROR = "#%06x" % (theme.CRITICAL & 0xFFFFFF)
+_WARNING = "#%06x" % (theme.CAUTION & 0xFFFFFF)
 _IMAGES = [("Images", "*.jpg *.jpeg *.png"), ("All files", "*.*")]
 _KEY_FILES = [("Key files", "*.key"), ("All files", "*.*")]
 # Keys that only move around or copy, which a read-only text box still lets through.
@@ -54,16 +53,28 @@ class App:
         self.params = params  # tests use cheaper Argon2 settings
         root.title("Cryptographic Image")
         self._icon = _icon(root)  # kept, or Tk would drop the picture
-        root.minsize(600, 600)
+        self.theme = theme.apply(root)
+        px = self.theme.px
+        root.configure(background=self.theme.base)
+        root.minsize(px(640), px(600))
         self.notebook = ttk.Notebook(root)
-        self.notebook.pack(fill="both", expand=True, padx=_PAD, pady=_PAD)
+        self.notebook.pack(fill="both", expand=True, padx=px(theme.EDGE), pady=(px(theme.GAP), px(theme.EDGE)))
         self.hide_page = HidePage(self.notebook, self)
         self.read_page = ReadPage(self.notebook, self)
         self.keys_page = KeysPage(self.notebook, self)
         self.notebook.add(self.hide_page.frame, text="Hide a message")
         self.notebook.add(self.read_page.frame, text="Read a message")
         self.notebook.add(self.keys_page.frame, text="Keys")
+        self._line_up_labels()
         root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def _line_up_labels(self) -> None:
+        """Gives the column of field labels the same width on every card and page, so the fields
+        line up."""
+        width = max(label.winfo_reqwidth() for page in self.pages for label in page.field_labels)
+        for page in self.pages:
+            for card in page.cards:
+                card.columnconfigure(0, minsize=width)
 
     @property
     def pages(self) -> list[_Page]:
@@ -82,23 +93,72 @@ class App:
         self.root.destroy()
 
 
+class _Note(ttk.Label):
+    """A note under a field. It takes no room while it has nothing to say, or while the group of
+    widgets it belongs to is hidden."""
+
+    shown = True  # False while its group is hidden
+
+    def configure(self, cnf=None, **options):
+        result = super().configure(cnf, **options)
+        self.refit()
+        return result
+
+    config = configure
+
+    def refit(self) -> None:
+        if self.shown and str(self.cget("text")):
+            self.grid()
+        else:
+            self.grid_remove()
+
+
 class _Page:
     def __init__(self, notebook: ttk.Notebook, app: App):
         self.app = app
-        self.frame = ttk.Frame(notebook, padding=2 * _PAD)
-        self.frame.columnconfigure(1, weight=1)
+        self.theme = app.theme
+        self.frame = ttk.Frame(notebook, padding=(0, self.px(theme.CARD_GAP), 0, 0))
+        self.frame.columnconfigure(0, weight=1)
+        self.area: ttk.Frame = self.frame  # where widgets go: the page itself, or one of its cards
         self.busy = False
+        self.cards: list[ttk.Frame] = []
+        self.field_labels: list[ttk.Label] = []  # lined up across cards and pages
         self._buttons: list[ttk.Button] = []
-        self._row = 0
+        self._rows: dict[str, int] = {}
+        self._wrapped: dict[str, list[tuple[ttk.Label, bool]]] = {}
         self._collecting: list[tk.Widget] | None = None
+
+    def px(self, size: float) -> int:
+        return self.theme.px(size)
 
     # --- Building ---
 
     def _next_row(self) -> int:
-        self._row += 1
-        return self._row - 1
+        row = self._rows.get(str(self.area), 0)
+        self._rows[str(self.area)] = row + 1
+        return row
+
+    @contextmanager
+    def _card(self, *, grow: bool = False):
+        """Puts the widgets placed inside the ``with`` block on a card of their own; with
+        ``grow``, the card takes the page's spare height."""
+        row = self._next_row()
+        card = ttk.Frame(self.frame, style="Card.TFrame", padding=self.px(theme.EDGE))
+        card.grid(row=row, column=0, sticky="nsew", pady=(0, self.px(theme.CARD_GAP)))
+        card.columnconfigure(1, weight=1)
+        if grow:
+            self.frame.rowconfigure(row, weight=1)
+        card.bind("<Configure>", lambda event: self._rewrap(card, event.width))
+        self.cards.append(card)
+        self.area = card
+        try:
+            yield card
+        finally:
+            self.area = self.frame
 
     def _place(self, widget: tk.Widget, **grid) -> tk.Widget:
+        if "pady" not in grid and self.area is not self.frame and grid["row"] > 0:
+            grid["pady"] = (self.px(theme.GAP), 0)  # the space between controls
         widget.grid(**grid)
         if self._collecting is not None:
             self._collecting.append(widget)
@@ -113,19 +173,38 @@ class _Page:
         finally:
             self._collecting = None
 
-    def _label(self, text: str, row: int, **grid) -> ttk.Label:
-        options = {"sticky": "w", "pady": _PAD // 2} | grid
-        return self._place(ttk.Label(self.frame, text=text), row=row, column=0, **options)
+    def _wraps(self, label: ttk.Label, *, across: bool = False) -> ttk.Label:
+        """Wraps ``label``'s text at the width of its card: all of it with ``across``, else the
+        column of fields."""
+        self._wrapped.setdefault(str(self.area), []).append((label, across))
+        return label
 
-    def _note(self, **options) -> ttk.Label:
-        label = ttk.Label(self.frame, wraplength=_WRAP, justify="left", **options)
-        return self._place(label, row=self._next_row(), column=1, columnspan=2, sticky="w", padx=(_PAD, 0))
+    def _rewrap(self, card: ttk.Frame, width: int) -> None:
+        inner = width - 2 * self.px(theme.EDGE)
+        fields = inner - card.grid_bbox(0, 0)[2] - self.px(theme.LABEL_GAP)
+        for label, across in self._wrapped.get(str(card), []):
+            wrap = max(self.px(200), inner if across else fields)
+            if str(label.cget("wraplength")) != str(wrap):
+                label.configure(wraplength=wrap)
+
+    def _label(self, text: str, row: int, **grid) -> ttk.Label:
+        label = ttk.Label(self.area, text=text, style="Card.TLabel")
+        self.field_labels.append(label)
+        return self._place(label, row=row, column=0, **({"sticky": "w"} | grid))
+
+    def _note(self, **options) -> _Note:
+        note = _Note(self.area, style="Note.TLabel", wraplength=self.px(_WRAP), justify="left", **options)
+        self._place(note, row=self._next_row(), column=1, columnspan=2, sticky="w",
+                    padx=(self.px(theme.LABEL_GAP), 0), pady=(self.px(4), 0))
+        self._wraps(note)
+        note.refit()
+        return note
 
     def _file_row(self, label: str, variable: tk.StringVar, choose) -> ttk.Entry:
         row = self._next_row()
         self._label(label, row)
-        entry = ttk.Entry(self.frame, textvariable=variable)
-        self._place(entry, row=row, column=1, sticky="ew", padx=_PAD)
+        entry = ttk.Entry(self.area, textvariable=variable)
+        self._place(entry, row=row, column=1, sticky="ew", padx=(self.px(theme.LABEL_GAP), self.px(theme.GAP)))
         self._place(self._button("Choose…", choose), row=row, column=2)
         return entry
 
@@ -134,11 +213,11 @@ class _Page:
     ) -> None:
         row = self._next_row()
         self._label(label, row)
-        holder = ttk.Frame(self.frame)
-        self._place(holder, row=row, column=1, columnspan=2, sticky="w", padx=(_PAD, 0))
+        holder = ttk.Frame(self.area, style="OnCard.TFrame")
+        self._place(holder, row=row, column=1, columnspan=2, sticky="w", padx=(self.px(theme.LABEL_GAP), 0))
         for text, value in choices:
             button = ttk.Radiobutton(holder, text=text, value=value, variable=variable, command=command)
-            button.pack(side="left", padx=(0, 2 * _PAD))
+            button.pack(side="left", padx=(0, self.px(3 * theme.GAP)))
 
     def _passphrase_rows(self, labels: list[str]) -> list[tk.StringVar]:
         variables, entries = [], []
@@ -147,8 +226,8 @@ class _Page:
             row = self._next_row()
             self.passphrase_labels.append(self._label(label, row))
             variable = tk.StringVar()
-            entry = ttk.Entry(self.frame, textvariable=variable, show="•")
-            self._place(entry, row=row, column=1, columnspan=2, sticky="ew", padx=(_PAD, 0))
+            entry = ttk.Entry(self.area, textvariable=variable, show="•")
+            self._place(entry, row=row, column=1, columnspan=2, sticky="ew", padx=(self.px(theme.LABEL_GAP), 0))
             variables.append(variable)
             entries.append(entry)
         shown = tk.BooleanVar(value=False)
@@ -157,8 +236,8 @@ class _Page:
             for entry in entries:
                 entry.configure(show="" if shown.get() else "•")
 
-        check = ttk.Checkbutton(self.frame, text="Show passphrase", variable=shown, command=toggle)
-        self._place(check, row=self._next_row(), column=1, sticky="w", padx=(_PAD, 0))
+        check = ttk.Checkbutton(self.area, text="Show passphrase", variable=shown, command=toggle)
+        self._place(check, row=self._next_row(), column=1, sticky="w", padx=(self.px(theme.LABEL_GAP), 0))
         return variables
 
     def _short_passphrase_note(self, passphrase: tk.StringVar) -> ttk.Label:
@@ -172,47 +251,99 @@ class _Page:
         return note
 
     def _text_box(self, label: str, **options) -> tk.Text:
-        """A multi-line text box with a scroll bar, taking up any spare height of the page."""
-        row = self._next_row()
-        self._label(label, row, sticky="nw")
-        holder = ttk.Frame(self.frame)
-        self._place(holder, row=row, column=1, columnspan=2, sticky="nsew", padx=(_PAD, 0), pady=_PAD // 2)
+        """A multi-line text box, with a scroll bar while the text doesn't fit, taking up any spare
+        height of its card."""
+        looks, row = self.theme, self._next_row()
+        self._label(label, row, sticky="nw", pady=((self.px(theme.GAP) if row else 0) + self.px(7), 0))
+        holder = ttk.Frame(self.area, style="TextBox.TFrame", padding=self.px(4))
+        self._place(holder, row=row, column=1, columnspan=2, sticky="nsew", padx=(self.px(theme.LABEL_GAP), 0))
         holder.columnconfigure(0, weight=1)
         holder.rowconfigure(0, weight=1)
-        box = tk.Text(holder, height=8, wrap="word", font="TkTextFont", **options)
+        box = tk.Text(
+            holder, width=1, height=6, wrap="word", font=looks.body, relief="flat", borderwidth=0, highlightthickness=0,
+            padx=self.px(6), pady=self.px(2), background=looks.field, foreground=looks.text,
+            insertbackground=looks.text, selectbackground=looks.accent, selectforeground="#ffffff", **options,
+        )
         box.grid(row=0, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(holder, orient="vertical", command=box.yview)
         scroll.grid(row=0, column=1, sticky="ns")
-        box.configure(yscrollcommand=scroll.set)
-        self.frame.rowconfigure(row, weight=1)
+        holder.columnconfigure(1, minsize=scroll.winfo_reqwidth())  # so the text keeps its width either way
+
+        def scrolled(first: str, last: str) -> None:
+            scroll.set(first, last)
+            if float(first) <= 0 and float(last) >= 1:
+                scroll.grid_remove()
+            else:
+                scroll.grid()
+
+        box.configure(yscrollcommand=scrolled)
+        box.bind("<FocusIn>", lambda _: holder.state(["focus"]), add="+")
+        box.bind("<FocusOut>", lambda _: holder.state(["!focus"]), add="+")
+        self.area.rowconfigure(row, weight=1)
         return box
 
-    def _button(self, text: str, command) -> ttk.Button:
-        button = ttk.Button(self.frame, text=text, command=command)
+    def _button(self, text: str, command, *, accent: bool = False) -> ttk.Button:
+        button = ttk.Button(self.area, text=text, command=command, style="Accent.TButton" if accent else "TButton")
         self._buttons.append(button)
         return button
 
-    def _action_row(self, text: str, command) -> ttk.Button:
-        button = self._button(text, command)
-        self._place(button, row=self._next_row(), column=1, columnspan=2, sticky="e", pady=(_PAD, 0))
+    def _action_row(self, text: str, command, *, accent: bool = False) -> ttk.Button:
+        """A button on a row of its own, at the right: on a card, or below the cards for what the
+        page is for (``accent``, in the accent color)."""
+        button = self._button(text, command, accent=accent)
+        if self.area is self.frame:
+            self._place(button, row=self._next_row(), column=0, sticky="e", pady=(0, self.px(theme.CARD_GAP)))
+        else:
+            self._place(button, row=self._next_row(), column=1, columnspan=2, sticky="e")
         return button
 
     def _status_rows(self) -> None:
+        """A progress bar, shown while working, and the status bar: a tinted box with an icon, as
+        Windows' info bars are, shown while there is something to say."""
+        px = self.px
         self.progress = ttk.Progressbar(self.frame, mode="indeterminate")
-        self.progress.grid(row=self._next_row(), column=0, columnspan=3, sticky="ew", pady=(_PAD, 0))
+        self.progress.grid(row=self._next_row(), column=0, sticky="ew", pady=(0, px(theme.CARD_GAP)))
         self.progress.grid_remove()  # shown only while working
-        self.status = ttk.Label(self.frame, wraplength=_WRAP, justify="left")
-        self.status.grid(row=self._next_row(), column=0, columnspan=3, sticky="w", pady=(_PAD, 0))
+        self.status_bar = ttk.Frame(self.frame, style="Info.InfoBar.TFrame", padding=(px(theme.EDGE), px(12)))
+        self.status_bar.grid(row=self._next_row(), column=0, sticky="ew")
+        self.status_bar.columnconfigure(1, weight=1)
+        self.status_icon = ttk.Label(self.status_bar, style="Info.InfoBar.TLabel", image=self.theme.icons["Info"])
+        self.status_icon.grid(row=0, column=0, sticky="nw", padx=(0, px(theme.LABEL_GAP)), pady=(px(2), 0))
+        self.status = ttk.Label(self.status_bar, style="Info.InfoBar.TLabel", wraplength=px(_WRAP), justify="left")
+        self.status.grid(row=0, column=1, sticky="w")
+        self.status_bar.bind("<Configure>", self._rewrap_status)
+        self.status_bar.grid_remove()  # shown only with something to say
+
+    def _rewrap_status(self, event: tk.Event) -> None:
+        extra = 2 * self.px(theme.EDGE) + self.status_icon.winfo_reqwidth() + self.px(theme.LABEL_GAP)
+        wrap = max(self.px(200), event.width - extra)
+        if str(self.status.cget("wraplength")) != str(wrap):
+            self.status.configure(wraplength=wrap)
 
     @staticmethod
     def _show_group(widgets: list[tk.Widget], visible: bool) -> None:
         for widget in widgets:
-            widget.grid() if visible else widget.grid_remove()
+            if isinstance(widget, _Note):
+                widget.shown = visible
+                widget.refit()
+            elif visible:
+                widget.grid()
+            else:
+                widget.grid_remove()
 
     # --- Running ---
 
-    def set_status(self, text: str, *, error: bool = False) -> None:
-        self.status.configure(text=text, foreground=_ERROR if error else "")
+    def set_status(self, text: str, *, error: bool = False, success: bool = False) -> None:
+        """Shows ``text`` under the page: as a problem (``error``), as done (``success``), or as
+        news. No text hides the status bar."""
+        kind = "Critical" if error else "Success" if success else "Info"
+        self.status_bar.configure(style=f"{kind}.InfoBar.TFrame")
+        self.status_icon.configure(style=f"{kind}.InfoBar.TLabel", image=self.theme.icons[kind])
+        self.status.configure(text=text, style=f"{kind}.InfoBar.TLabel")
+        if text:
+            self.status_bar.grid()
+        else:
+            self.status_bar.grid_remove()
 
     def _in_background(self, work, done, message: str, *, measured: bool = False) -> None:
         """Run ``work()`` on another thread, then ``done(result)`` back on the window's thread.
@@ -300,55 +431,60 @@ class HidePage(_Page):
         self._cover: _Cover | None = None
         self._pending_size = None
 
-        entry = self._file_row("Image:", self.cover, self.choose_cover)
-        entry.bind("<Return>", lambda _: self.refresh_cover())
-        entry.bind("<FocusOut>", lambda _: self.refresh_cover())
-        self.cover_info = self._note()
+        with self._card():
+            entry = self._file_row("Image:", self.cover, self.choose_cover)
+            entry.bind("<Return>", lambda _: self.refresh_cover())
+            entry.bind("<FocusOut>", lambda _: self.refresh_cover())
+            self.cover_info = self._note()
 
-        self.message = self._text_box("Message:", undo=True)
-        self.message.bind("<<Modified>>", self._message_changed)
-        self.size = self._note()
+        with self._card(grow=True):
+            self.message = self._text_box("Message:", undo=True)
+            self.message.bind("<<Modified>>", self._message_changed)
+            self.size = self._note()
 
-        self._choice_row(
-            "Lock it with:",
-            self.lock,
-            [("a passphrase", "passphrase"), ("someone's public key", "key")],
-            self._lock_changed,
-        )
-        with self._group() as self._passphrase_widgets:
-            self.passphrase, self.repeat = self._passphrase_rows(["Passphrase:", "Repeat it:"])
-            self.passphrase_note = self._short_passphrase_note(self.passphrase)
-        with self._group() as self._key_widgets:
-            row = self._next_row()
-            self._label("Public key:", row)
-            entry = ttk.Entry(self.frame, textvariable=self.recipient)
-            self._place(entry, row=row, column=1, sticky="ew", padx=_PAD)
-            self._place(self._button("From a file…", self.recipient_from_file), row=row, column=2)
-            self._note(text="Only the owner of the matching private key can read the message. "
-                       "Paste their public key (it starts with pub1) or take it from a file they sent.")
-        self.sturdy_check = ttk.Checkbutton(
-            self.frame,
-            text="Sturdy mode: survive re-saving",
-            variable=self.sturdy,
-            command=self._sturdy_changed,
-        )
-        row = self._next_row()
-        self._place(self.sturdy_check, row=row, column=1, columnspan=2, sticky="w", padx=(_PAD, 0))
-        with self._group() as self._sturdy_widgets:
-            self._note(text=notes.STURDY)
-            holder = ttk.Frame(self.frame)
-            self._place(holder, row=self._next_row(), column=1, columnspan=2, sticky="w", padx=(_PAD, 0))
-            self.shrink_check = ttk.Checkbutton(
-                holder, text="Shrink it first, to at most", variable=self.shrink, command=self.refresh_cover
+        with self._card():
+            self._choice_row(
+                "Lock it with:",
+                self.lock,
+                [("a passphrase", "passphrase"), ("someone's public key", "key")],
+                self._lock_changed,
             )
-            self.shrink_check.pack(side="left")
-            self.fit_entry = ttk.Entry(holder, textvariable=self.fit, width=6)
-            self.fit_entry.pack(side="left", padx=(0, _PAD // 2))
-            self.fit_entry.bind("<Return>", lambda _: self.refresh_cover())
-            self.fit_entry.bind("<FocusOut>", lambda _: self.refresh_cover())
-            ttk.Label(holder, text="pixels on the longer side").pack(side="left")
-            self._note(text=notes.SHRINKING)
-        self.hide_button = self._action_row("Hide and save as…", self.hide_message)
+            with self._group() as self._passphrase_widgets:
+                self.passphrase, self.repeat = self._passphrase_rows(["Passphrase:", "Repeat it:"])
+                self.passphrase_note = self._short_passphrase_note(self.passphrase)
+            with self._group() as self._key_widgets:
+                row = self._next_row()
+                self._label("Public key:", row)
+                entry = ttk.Entry(self.area, textvariable=self.recipient)
+                self._place(entry, row=row, column=1, sticky="ew", padx=(self.px(theme.LABEL_GAP), self.px(theme.GAP)))
+                self._place(self._button("From a file…", self.recipient_from_file), row=row, column=2)
+                self._note(text="Only the owner of the matching private key can read the message. "
+                           "Paste their public key (it starts with pub1) or take it from a file they sent.")
+            self.sturdy_check = ttk.Checkbutton(
+                self.area,
+                text="Sturdy mode: survive re-saving",
+                variable=self.sturdy,
+                command=self._sturdy_changed,
+            )
+            row = self._next_row()
+            self._place(self.sturdy_check, row=row, column=1, columnspan=2, sticky="w",
+                        padx=(self.px(theme.LABEL_GAP), 0), pady=(self.px(theme.EDGE), 0))
+            with self._group() as self._sturdy_widgets:
+                self._note(text=notes.STURDY)
+                holder = ttk.Frame(self.area, style="OnCard.TFrame")
+                self._place(holder, row=self._next_row(), column=1, columnspan=2, sticky="w",
+                            padx=(self.px(theme.LABEL_GAP), 0))
+                self.shrink_check = ttk.Checkbutton(
+                    holder, text="Shrink it first, to at most", variable=self.shrink, command=self.refresh_cover
+                )
+                self.shrink_check.pack(side="left")
+                self.fit_entry = ttk.Entry(holder, textvariable=self.fit, width=6)
+                self.fit_entry.pack(side="left", padx=(0, self.px(theme.GAP)))
+                self.fit_entry.bind("<Return>", lambda _: self.refresh_cover())
+                self.fit_entry.bind("<FocusOut>", lambda _: self.refresh_cover())
+                ttk.Label(holder, text="pixels on the longer side", style="Card.TLabel").pack(side="left")
+                self._note(text=notes.SHRINKING)
+        self.hide_button = self._action_row("Hide and save as…", self.hide_message, accent=True)
         self._status_rows()
         self._lock_changed()
 
@@ -524,7 +660,7 @@ class HidePage(_Page):
                 summary = f"{shrunk} {summary}"
             if recipient is not None:
                 summary += " Only the owner of the private key for that public key can read it."
-            self.set_status(f"{summary}\n\n{notes.AFTER_HIDING_STURDY if sturdy else notes.AFTER_HIDING}")
+            self.set_status(f"{summary}\n\n{notes.AFTER_HIDING_STURDY if sturdy else notes.AFTER_HIDING}", success=True)
 
         self._in_background(work, done, "Hiding the message…", measured=True)
 
@@ -537,26 +673,26 @@ class ReadPage(_Page):
         self.key_file = tk.StringVar()
         self.found: bytes | None = None
 
-        self._file_row("Image:", self.image, self.choose_image)
-        self._choice_row(
-            "Unlock with:",
-            self.unlock,
-            [("a passphrase", "passphrase"), ("my key file", "key")],
-            self._unlock_changed,
-        )
-        with self._group() as self._key_widgets:
-            self._file_row("Key file:", self.key_file, self.choose_key_file)
-        (self.passphrase,) = self._passphrase_rows(["Passphrase:"])
-        self.read_button = self._action_row("Read the message", self.read_message)
+        with self._card():
+            self._file_row("Image:", self.image, self.choose_image)
+            self._choice_row(
+                "Unlock with:",
+                self.unlock,
+                [("a passphrase", "passphrase"), ("my key file", "key")],
+                self._unlock_changed,
+            )
+            with self._group() as self._key_widgets:
+                self._file_row("Key file:", self.key_file, self.choose_key_file)
+            (self.passphrase,) = self._passphrase_rows(["Passphrase:"])
+        self.read_button = self._action_row("Read the message", self.read_message, accent=True)
 
-        self.message = self._text_box("Message:")
-        # Read-only, but still selectable and copyable.
-        self.message.bind("<Key>", _ignore_editing)
-        for event in ("<<Paste>>", "<<Cut>>", "<<Clear>>"):
-            self.message.bind(event, lambda _: "break")
-
-        self.save_button = self._button("Save the message as a file…", self.save_message)
-        self.save_button.grid(row=self._next_row(), column=1, columnspan=2, sticky="e")
+        with self._card(grow=True):
+            self.message = self._text_box("Message:")
+            # Read-only, but still selectable and copyable.
+            self.message.bind("<Key>", _ignore_editing)
+            for event in ("<<Paste>>", "<<Cut>>", "<<Clear>>"):
+                self.message.bind(event, lambda _: "break")
+            self.save_button = self._action_row("Save the message as a file…", self.save_message)
         self._status_rows()
         self._show(None)
         self._unlock_changed()
@@ -625,7 +761,7 @@ class ReadPage(_Page):
         except OSError as error:
             self.set_status(notes.describe(error), error=True)
             return
-        self.set_status(f"Saved the {len(self.found):,}-byte message to {chosen}.")
+        self.set_status(f"Saved the {len(self.found):,}-byte message to {chosen}.", success=True)
 
     def _show(self, message: bytes | None) -> None:
         """Show a found message, or clear the box (``None``) so no old message is left on screen."""
@@ -636,7 +772,7 @@ class ReadPage(_Page):
             return
         try:
             self.message.insert("1.0", message.decode("utf-8"))
-            self.set_status(f"Found a {len(message):,}-byte message.")
+            self.set_status(f"Found a {len(message):,}-byte message.", success=True)
         except UnicodeDecodeError:
             self.set_status(
                 f"Found a {len(message):,}-byte message, but it isn't plain text. "
@@ -649,30 +785,33 @@ class KeysPage(_Page):
         super().__init__(notebook, app)
         self.public = tk.StringVar()
 
-        intro = ttk.Label(
-            self.frame,
-            wraplength=_WRAP,
-            justify="left",
-            text="With a key pair, others can hide messages for you without agreeing on a passphrase "
-            "first. You keep the private key: a file, locked with its own passphrase. You give the "
-            "public key to anyone who should be able to write to you.",
+        with self._card():
+            intro = ttk.Label(
+                self.area,
+                style="Description.TLabel",
+                wraplength=self.px(_WRAP),
+                justify="left",
+                text="With a key pair, others can hide messages for you without agreeing on a passphrase "
+                "first. You keep the private key: a file, locked with its own passphrase. You give the "
+                "public key to anyone who should be able to write to you.",
+            )
+            self._wraps(self._place(intro, row=self._next_row(), column=0, columnspan=3, sticky="w"), across=True)
+            self.passphrase, self.repeat = self._passphrase_rows(["Passphrase:", "Repeat it:"])
+            self.passphrase_note = self._short_passphrase_note(self.passphrase)
+        self.make_button = self._action_row(
+            "Make a key pair and save the private key as…", self.make_keys, accent=True
         )
-        intro.grid(row=self._next_row(), column=0, columnspan=3, sticky="w", pady=(0, _PAD))
-        self.passphrase, self.repeat = self._passphrase_rows(["Passphrase:", "Repeat it:"])
-        self.passphrase_note = self._short_passphrase_note(self.passphrase)
-        self.make_button = self._action_row("Make a key pair and save the private key as…", self.make_keys)
 
-        separator = ttk.Separator(self.frame)
-        separator.grid(row=self._next_row(), column=0, columnspan=3, sticky="ew", pady=2 * _PAD)
-        row = self._next_row()
-        self._label("Public key:", row)
-        shown = ttk.Entry(self.frame, textvariable=self.public, state="readonly")
-        shown.grid(row=row, column=1, sticky="ew", padx=_PAD)
-        self.copy_button = self._button("Copy", self.copy_public)
-        self.copy_button.grid(row=row, column=2)
-        self.show_button = self._action_row("Show the public key of a key file…", self.show_public)
-        self.frame.rowconfigure(self._next_row(), weight=1)  # spare height goes here
+        with self._card():
+            row = self._next_row()
+            self._label("Public key:", row)
+            shown = ttk.Entry(self.area, textvariable=self.public, state="readonly")
+            self._place(shown, row=row, column=1, sticky="ew", padx=(self.px(theme.LABEL_GAP), self.px(theme.GAP)))
+            self.copy_button = self._button("Copy", self.copy_public)
+            self._place(self.copy_button, row=row, column=2)
+            self.show_button = self._action_row("Show the public key of a key file…", self.show_public)
         self._status_rows()
+        self.frame.rowconfigure(self._next_row(), weight=1)  # spare height goes below it all
         self._public_changed()
 
     def make_keys(self) -> None:
@@ -699,7 +838,8 @@ class KeysPage(_Page):
             self.set_status(
                 f"Saved your private key to {chosen}. Keep it, and its passphrase, secret: without both, "
                 "messages hidden for you can't be read. Give the public key above to anyone who should be "
-                "able to hide messages for you."
+                "able to hide messages for you.",
+                success=True,
             )
 
         def work() -> str:
@@ -716,12 +856,12 @@ class KeysPage(_Page):
         except (StegoError, OSError) as error:
             self.set_status(notes.describe(error), error=True)
             return
-        self.set_status(f"The public key of {path}.")
+        self.set_status(f"The public key of {path}.", success=True)
 
     def copy_public(self) -> None:
         self.frame.clipboard_clear()
         self.frame.clipboard_append(self.public.get())
-        self.set_status("Copied the public key.")
+        self.set_status("Copied the public key.", success=True)
 
     def _set_public(self, public: str) -> None:
         self.public.set(public)
