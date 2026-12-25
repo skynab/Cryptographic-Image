@@ -159,6 +159,11 @@ class JpegCarrier:
         A view: for reading only (``stego.detect``)."""
         return self._planes()[0]
 
+    def coefficient_planes(self) -> list[np.ndarray]:
+        """Every channel's stored DCT values as they are now, brightness first: (rows, columns, 8,
+        8) int16 views, for reading only (``stego.detect``)."""
+        return self._planes()
+
     def rgb(self) -> np.ndarray:
         """The picture as a decoder shows it now: (height, width, 3) uint8, or (height, width) for
         grayscale. As long as nothing has changed, that is libjpeg's own decoding (through Pillow);

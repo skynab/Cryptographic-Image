@@ -521,17 +521,56 @@ elsewhere. Ground rules:
     computer can be flagged though untouched, since the ranges are for photos.
   - The SPA, HCF and calibration numbers in the earlier tables came from the old
     versions; SPA's and calibration's would differ a little now.
-- [ ] **9b. More classic tests,** the ones other checking tools run, so that
-  "nothing found" covers the usual ground. Each gets a crude control in
-  `tools/evaluate.py` that it must catch:
-  - **Chi-square attack** (Westfeld & Pfitzmann, 1999) on PNG values and on JPEG
-    coefficients, where it catches JSteg-style hiding (lowest bits of DCT values
-    overwritten; a new control). Also run on growing parts of the image from the
-    top, which catches tools that write from the start.
-  - **RS analysis** (Fridrich, Goljan & Du, 2001): a second estimate of how much
-    is hidden by overwriting lowest bits, beside SPA.
-  - **ALE**, the amplitude of local extrema (Zhang, Cox & Doërr, 2007): aimed at
-    ±1 changes, the kind this tool makes in PNGs.
+- [x] **9b. More classic tests,** the ones other checking tools run, so that
+  "nothing found" covers the usual ground. Done in `src/stego/detect.py`, with new
+  controls in `tools/evaluate.py` (`jsteg`, at random values or from the top, and
+  `png_from_top`); its report now shows every score. Measured on the same 100
+  photo variants as 9a: none of them is flagged by any of the five tests.
+  - **Chi-square attack** (Westfeld & Pfitzmann, 1999), on PNG values and on JPEG
+    AC values other than 0 and 1 (which JSteg leaves alone). The score (0 to 1) is
+    how alike the pairs of values (2k, 2k+1) are, at its highest over the top 1%,
+    2%, 5%, 10%, 20% and 50% of the image and the whole of it. Untouched PNGs scored
+    0 to 0.09 and untouched JPEGs 0.000 in all 70, re-saved ones too, so the normal
+    range goes up to 0.2 (PNG) and 0.01 (JPEG), and "strong" starts at 0.9 and 0.5.
+    Caught as strong: every value overwritten (10 of 10 in PNGs, 20 of 20 in JPEGs);
+    in PNGs, the top 2% overwritten 9 of 10 and the top 5% or 20% all; in JPEGs, the
+    top 2% 19 of 20 and the top 5% or 20% all. Lowest bits overwritten at random
+    values are missed unless nearly all are (JSteg at half the values scored at most
+    0.02), as the test is built; ±1 changes are never flagged.
+  - **A part only counts if the test can tell there.** Neighboring values of a
+    smoothly spread picture are about as common as each other anyway, so the top 1%
+    to 5% of resized photos scored up to 1.0 with nothing hidden. Overwriting evens
+    out the pairs (2k, 2k+1) but not the shifted pairs (2k+1, 2k+2), so a part counts
+    only where the shifted pairs are clearly unalike. With no such part (1 of the 30
+    PNGs, and most synthetic test pictures), the test can't judge the image.
+  - **RS analysis** (Fridrich, Goljan & Du, 2001), PNG: a second estimate of the
+    share of lowest bits overwritten, beside SPA. Groups with a value 0, 1, 254 or
+    255 are left out, as for SPA: with them, untouched photos scored up to +32.
+    Untouched photos scored −2.8 to +8.4, highest in the same resized copies as SPA,
+    so the ranges are SPA's (up to +10, "strong" from +20). Overwriting 5% of values
+    gave +5.4 to +9.0 (normal), 20% gave +20.8 to +24.2 (strong, all 10). With nearly
+    every value overwritten it is unreliable (−79 to +342), which the chi-square
+    attack catches.
+  - **ALE** (Zhang, Cox & Doërr, 2007) gives no verdict. ±1 changes smooth a
+    histogram's peaks, but resized photos are already as smooth as counting noise
+    allows (1.13 to 5.05, where noise alone gives about 1.1), and even compared with
+    the original it is weak on these photos: ±1 changes at 20% of values moved it
+    from −15% to +8%. It stays, like HCF, for comparing with the original in
+    `tools/evaluate.py`.
+  - **This tool against them:** never flagged, on any of the ten photos, in normal
+    mode at the limit (PNGs at 1600 pixels, JPEGs as taken) or in sturdy mode (200
+    bytes, and the limit). Compared with the original, normal mode at the limit
+    moved RS by −0.16 to +0.38 points and the chi-square attack not at all.
+  - **Self-test** (`tests/test_detect.py`): RS and the chi-square attack get the
+    same checks as the 9a tests: crude controls caught (lowest bits overwritten from
+    the top, everywhere in a JPEG, from the top of a JPEG); untouched pictures normal,
+    or not judged where they are too smooth; and this tool's result at the limit
+    moves RS by less than 1 point (run-to-run spread 0.12; overwriting the same number
+    of bits moves it by 1.5 to 2.2). In a 640 × 480 JPEG, hiding from the top at the
+    tool's own limit isn't caught: it fills too few rows for the smallest part.
+  - **Speed:** `detect.check` takes under 3 s for a JPEG and 5.7 s for a 20 MP PNG,
+    after the tests were made to share one decoded picture and 16-bit values (9.2 s
+    before; the scores are unchanged). 9c needs a progress bar for large PNGs.
 - [ ] **9c. `stego check` and a "Check an image" page.** `stego check photo.jpg
   [more ...]` prints one line per test: what it looks for, the score, the normal
   range and the verdict. The window gets a fourth page showing the same, worked out

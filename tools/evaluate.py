@@ -14,15 +14,22 @@ reports the number of changed values, image quality (PSNR, SSIM) and classic det
 - cruder hiding methods of the same size, as controls. If a detector can't tell a crude control
   from the original either, its silence about this tool means little.
 
-Detectors (the first three are ``stego.detect``'s, which ``stego check`` will use too; see there):
-- PNG, "SPA": sample pairs analysis. Estimates the share of values whose lowest bit was
-  overwritten. Catches plain LSB replacement; built to miss +-1 changes. It assumes natural-image
-  statistics, so on some images it is offset even with nothing hidden: always compare with the
-  original's score.
+Detectors (all but the last are ``stego.detect``'s, which ``stego check`` will use too; see there):
+- PNG, "SPA" and "RS": sample pairs analysis and RS analysis. Each estimates the share of values
+  whose lowest bit was overwritten. They catch plain LSB replacement and are built to miss +-1
+  changes. They assume natural-image statistics, so on some images they are offset even with
+  nothing hidden: always compare with the original's score.
+- PNG and JPEG, "chi-sq": the chi-square attack, 0 to 1: how even the pairs of values (2k, 2k+1)
+  are, at its highest over growing parts of the image from the top. Near 1 when lowest bits were
+  overwritten everywhere, or from the top (as simple tools do); "n/a" when the values are spread
+  too smoothly for it to tell.
 - PNG, "HCF": calibrated histogram characteristic function centre of mass. +-1 changes smooth the
   histogram of values a little; this compares the image's histogram with that of a half-size copy
   of itself, which hardly feels the changes. Reported as the change relative to the original, in
   percent. Which way it moves depends on the image, so only its size means anything.
+- PNG, "ALE": the amplitude of the histogram's local extrema, which +-1 changes lower (in images
+  whose histogram has more structure than counting noise). Reported as the change relative to the
+  original, in percent.
 - JPEG, "calibration": Fridrich's calibration. Shifting the image by 4 pixels and compressing it
   again gives an estimate of the original's coefficient counts; comparing them with the image's own
   gives an estimate of the share of low-frequency values that were changed.
@@ -50,7 +57,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from stego import core, dct, legacy, matrix, sturdy  # noqa: E402
 from stego.carriers import open_carrier  # noqa: E402
 from stego.carriers.jpeg import _coefficient_index  # noqa: E402
-from stego.detect import calibration, hcf, spa  # noqa: E402
+from stego.detect import ale, calibration, chi_square_coefficients, chi_square_pixels, hcf, rs, spa  # noqa: E402
 from stego.crypto import KdfParams, derive_position_key, pack, packed_size  # noqa: E402
 from stego.positions import KeyedShuffle, bytes_to_bits  # noqa: E402
 
@@ -192,6 +199,47 @@ def jpeg_crude(cover: Path, out: Path, bits: int, rng) -> int:
     return int(change.sum())
 
 
+def png_from_top(cover: Path, out: Path, bits: int, rng) -> int:
+    """``bits`` random bits overwriting the lowest bits of the first color values, from the top of
+    the image, as simple tools do."""
+    carrier = open_carrier(cover)
+    colors = carrier._colors
+    count = min(bits, carrier._pixels.shape[0] * colors)
+    pixel, channel = np.divmod(np.arange(count), colors)
+    old = carrier._pixels[pixel, channel]
+    new = (old & 0xFE) | rng.integers(0, 2, count).astype(np.uint8)
+    carrier._pixels[pixel, channel] = new
+    carrier.save(out)
+    return int(np.count_nonzero(new != old))
+
+
+def jsteg(cover: Path, out: Path, bits: int, rng, *, from_top: bool = False) -> int:
+    """JSteg's rule: ``bits`` random bits overwriting the lowest bits of AC values other than 0 and
+    1, at random ones, or with ``from_top`` the first ones from the top of the image, in every
+    channel alike (as JSteg goes through the file)."""
+    carrier = open_carrier(cover)
+    planes = carrier.coefficient_planes()
+    heights, places = [], []
+    for number, plane in enumerate(planes):
+        blocks = plane.reshape(len(plane), -1, 64)
+        row, block, k = np.nonzero((blocks[:, :, 1:] != 0) & (blocks[:, :, 1:] != 1))
+        heights.append((row + 0.5) / len(plane))
+        places.append(np.stack([np.full_like(row, number), row, block, k + 1], axis=1))
+    heights, places = np.concatenate(heights), np.concatenate(places)
+    count = min(bits, len(heights))
+    chosen = places[np.argsort(heights, kind="stable")[:count] if from_top else rng.choice(len(heights), count, replace=False)]
+    changed = 0
+    for number, plane in enumerate(planes):
+        _, row, block, k = chosen[chosen[:, 0] == number].T
+        blocks = plane.reshape(len(plane), -1, 64)
+        old = blocks[row, block, k]
+        new = (old & ~np.int16(1)) | rng.integers(0, 2, len(old)).astype(np.int16)
+        blocks[row, block, k] = new
+        changed += int(np.count_nonzero(new != old))
+    carrier.save(out)
+    return changed
+
+
 # --- Report ----------------------------------------------------------------------------------
 
 
@@ -206,14 +254,22 @@ def evaluate(cover: Path, scratch_dir: Path, rng) -> None:
 
     original = decoded(cover)
 
+    def chi(score: float | None) -> str:
+        return "  n/a" if score is None else f"{score:.3f}"
+
     def scores(path: Path) -> str:
+        result = open_carrier(path)
         if is_jpeg:
-            return f"calibration {100 * calibration(open_carrier(path)):+7.3f}%"
-        pixels = open_carrier(path).rgb()
-        return f"SPA {100 * spa(pixels):+7.3f}%   HCF {100 * (hcf(pixels) / baseline_hcf - 1):+7.3f}%"
+            return f"calibration {100 * calibration(result):+7.3f}%  chi-sq {chi(chi_square_coefficients(result))}"
+        pixels = result.rgb()
+        return (
+            f"SPA {100 * spa(pixels):+6.2f}%  RS {100 * rs(pixels):+6.2f}%  chi-sq {chi(chi_square_pixels(pixels))}  "
+            f"HCF {100 * (hcf(pixels) / baseline_hcf - 1):+6.2f}%  ALE {100 * (ale(pixels) / baseline_ale - 1):+6.2f}%"
+        )
 
     baseline_hcf = None if is_jpeg else hcf(carrier.rgb())
-    print(f"  {'original':<34}{'':>21}  {scores(cover)}")
+    baseline_ale = None if is_jpeg else ale(carrier.rgb())
+    print(f"  {'original':<40}{'':>21}  {scores(cover)}")
     sizes = sorted({min(47, capacity), capacity // 4, capacity} - {0})
     for size in sizes:
         message = rng.bytes(size)
@@ -225,21 +281,24 @@ def evaluate(cover: Path, scratch_dir: Path, rng) -> None:
         ]
         if is_jpeg:
             methods.append(("control: plain, anywhere (step 5)", lambda out: jpeg_crude(cover, out, bits, rng)))
+            methods.append(("control: JSteg-style", lambda out: jsteg(cover, out, bits, rng)))
+            methods.append(("control: JSteg-style, from the top", lambda out: jsteg(cover, out, bits, rng, from_top=True)))
         else:
             methods.append(("control: plain +-1 (step 4)", lambda out: png_crude(cover, out, bits, rng, overwrite=False)))
             methods.append(("control: LSB overwrite", lambda out: png_crude(cover, out, bits, rng, overwrite=True)))
+            methods.append(("control: LSB overwrite, from the top", lambda out: png_from_top(cover, out, bits, rng)))
         for name, method in methods:
             out = scratch_dir / f"result{cover.suffix}"
             changed = method(out)
             result = decoded(out)
             print(
-                f"    {name:<32}{changed:>8,} changes  PSNR {psnr(original, result):6.1f} dB  "
+                f"    {name:<38}{changed:>8,} changes  PSNR {psnr(original, result):6.1f} dB  "
                 f"SSIM {ssim(original, result):.6f}  {scores(out)}"
             )
     if is_jpeg:  # a heavy control, to show the detector works at all
         out = scratch_dir / f"result{cover.suffix}"
         changed = jpeg_crude(cover, out, int(0.10 * carrier.usable_count), rng)
-        print(f"  control: 5% of all values changed  {changed:>8,} changes{'':>38}{scores(out)}")
+        print(f"  control: 5% of all values changed{'':6}{changed:>8,} changes{'':>38}{scores(out)}")
 
     sturdy_limit = core.safe_capacity(carrier, sturdy=True)
     if not sturdy_limit:
@@ -254,7 +313,7 @@ def evaluate(cover: Path, scratch_dir: Path, rng) -> None:
         result = decoded(out)
         label = f"{size:,}-byte message"
         print(
-            f"    {label:<32}{changed:>8,} changes  PSNR {psnr(original, result):6.1f} dB  "
+            f"    {label:<38}{changed:>8,} changes  PSNR {psnr(original, result):6.1f} dB  "
             f"SSIM {ssim(original, result):.6f}  {scores(out)}  "
             f"band alignment z {alignment_z(out, aligned):+.1f}"
         )

@@ -25,15 +25,30 @@ The tests:
   toward zero, except +-1, which step to +-2). A JPEG re-saved at full size after earlier
   compression throws it off completely (untouched photos re-saved at quality 95 scored from -99%
   to +69%), so it isn't judged when ``recompression_dip`` shows the gaps re-saving leaves.
+- PNG, RS analysis (Fridrich, Goljan & Du, 2001): a second estimate of the share of color values
+  with an overwritten lowest bit, from how flipping lowest bits changes the smoothness of groups of
+  four neighboring values. Groups with a value 0, 1, 254 or 255 are left out, as in SPA.
+- PNG and JPEG, the chi-square attack (Westfeld & Pfitzmann, 1999): overwriting lowest bits evens
+  out the counts of each pair of values (2k, 2k+1). The score is how alike the pairs are (0 to 1),
+  at its highest over the top 1%, 2%, 5%, 10%, 20% and 50% of the image and the whole of it, which
+  also catches hiding written from the top of the image. In JPEGs it counts AC values other than 0
+  and 1, which JSteg-style hiding leaves alone. A part only counts if the shifted pairs
+  (2k+1, 2k+2), which overwriting doesn't even out, are clearly unalike there: otherwise the values
+  are spread too smoothly for the test to tell, as in the top 1% of resized photos, which scored up
+  to 0.93 with nothing hidden.
 
-``hcf`` (calibrated histogram characteristic function, after Ker, 2005) is here for comparing an
-image with its original only. On a single photo it says nothing: untouched photos score from
-about 0.75 to 2.1, and changes of +-1 move it up on some photos and down on others.
+Two scores are for comparing an image with its original only, since on a single photo they say
+nothing:
+- ``hcf`` (calibrated histogram characteristic function, after Ker, 2005): untouched photos score
+  from about 0.75 to 2.1, and changes of +-1 move it up on some photos and down on others.
+- ``ale`` (amplitude of local extrema; Zhang, Cox & Doerr, 2007): +-1 changes smooth the histogram,
+  which lowers it, but untouched resized photos are already as low as counting noise allows.
 """
 
 from __future__ import annotations
 
 import enum
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -44,10 +59,13 @@ from stego import dct
 # --- Scores ----------------------------------------------------------------------------------
 
 
+_MIN_PAIRS = 10_000  # fewer neighboring values than this (in any color) give too rough an estimate
+
+
 def _color_channels(pixels: np.ndarray) -> list[np.ndarray]:
-    """Each color channel of (height, width) or (height, width, colors) pixels, as int64."""
+    """Each color channel of (height, width) or (height, width, colors) pixels, as int16."""
     grid = pixels.reshape(*pixels.shape[:2], -1)
-    return [grid[..., c].astype(np.int64) for c in range(min(grid.shape[2], 3))]
+    return [grid[..., c].astype(np.int16) for c in range(min(grid.shape[2], 3))]
 
 
 def _unsaturated_pairs(channel: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -59,10 +77,13 @@ def _unsaturated_pairs(channel: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 def spa(pixels: np.ndarray) -> float:
     """Estimated share of color values with an overwritten lowest bit, averaged over the colors
-    (0.1 = 10%). Can be a little below zero, or above it, with nothing hidden."""
+    (0.1 = 10%). Can be a little below zero, or above it, with nothing hidden. NaN if too few
+    neighboring values are left once pure black and white are left out."""
     estimates = []
     for channel in _color_channels(pixels):
         u, v = _unsaturated_pairs(channel)
+        if u.size < _MIN_PAIRS:
+            return float("nan")
         even = v % 2 == 0
         x = np.count_nonzero((even & (u < v)) | (~even & (u > v)))
         y = np.count_nonzero((even & (u > v)) | (~even & (u < v)))
@@ -72,6 +93,157 @@ def spa(pixels: np.ndarray) -> float:
         roots = np.roots([a, b, c]).real if a else np.array([-c / b])
         estimates.append(float(roots.min()))
     return float(np.mean(estimates))
+
+
+_MASK = np.array([False, True, True, False])  # which values of a group RS analysis flips
+
+
+def _unsaturated_groups(channel: np.ndarray) -> np.ndarray:
+    """Groups of four horizontally neighboring values (n, 4) int16, none of them 0, 1, 254 or 255."""
+    width = channel.shape[1] // 4 * 4
+    groups = channel[:, :width].reshape(-1, 4).astype(np.int16)
+    return groups[((groups >= 2) & (groups <= 253)).all(axis=1)]
+
+
+def _roughness(groups: np.ndarray) -> np.ndarray:
+    return np.abs(np.diff(groups, axis=1)).sum(axis=1)
+
+
+def _rs_balance(groups: np.ndarray) -> tuple[float, float]:
+    """The share of groups made rougher minus the share made smoother, when the mask's values have
+    their lowest bit flipped (0 <-> 1, 2 <-> 3, ...), and when they are flipped the other way round
+    (-1 <-> 0, 1 <-> 2, ...)."""
+    before = _roughness(groups)
+    flipped = groups.copy()
+    flipped[:, _MASK] ^= 1
+    shifted = groups.copy()
+    shifted[:, _MASK] = ((shifted[:, _MASK] + 1) ^ 1) - 1
+    balances = []
+    for after in (_roughness(flipped), _roughness(shifted)):
+        balances.append((np.count_nonzero(after > before) - np.count_nonzero(after < before)) / len(groups))
+    return balances[0], balances[1]
+
+
+def rs(pixels: np.ndarray) -> float:
+    """Estimated share of color values with an overwritten lowest bit, by RS analysis, averaged over
+    the colors (0.1 = 10%). Like ``spa``, it can be a little off zero with nothing hidden; it is
+    unreliable when nearly every value was overwritten (the chi-square attack catches that). NaN if
+    too few groups are left once pure black and white are left out."""
+    estimates = []
+    for channel in _color_channels(pixels):
+        groups = _unsaturated_groups(channel)
+        if len(groups) < _MIN_PAIRS / 4:
+            return float("nan")
+        d0, dm0 = _rs_balance(groups)
+        d1, dm1 = _rs_balance(groups ^ 1)  # the same with every lowest bit flipped
+        a, b, c = 2 * (d1 + d0), dm0 - dm1 - d1 - 3 * d0, d0 - dm0
+        if a == 0 and b == 0:
+            return float("nan")
+        roots = np.roots([a, b, c]) if a else np.array([-c / b])
+        x = roots.real[np.argmin(np.abs(roots))]
+        estimates.append(float(x / (x - 0.5)))
+    return float(np.mean(estimates))
+
+
+_PARTS = (0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0)  # the shares of the image, from the top, tested
+_PAIR_COUNT = 20  # pairs with fewer values than this in all are left out
+_PART_COUNT = 10_000  # parts with fewer values than this are too rough to test
+_TELLS = 0.01  # shifted pairs this unalike or more show the values can be told apart
+
+
+def _alike(first: np.ndarray, second: np.ndarray) -> float | None:
+    """Westfeld & Pfitzmann's chi-square test: the chance (0 to 1) of counts at least this far
+    apart if each pair (first[k], second[k]) had the same expected size. None if fewer than three
+    pairs have enough values."""
+    keep = first + second >= _PAIR_COUNT
+    df = int(np.count_nonzero(keep)) - 1
+    if df < 2:
+        return None
+    a, b = first[keep], second[keep]
+    statistic = float(((a - b) ** 2 / (a + b)).sum() / 2)  # the sum of (a - m)^2 / m, m = (a + b) / 2
+    # (statistic / df) ** (1/3) is close to normal (Wilson & Hilferty, 1931).
+    z = ((statistic / df) ** (1 / 3) - (1 - 2 / (9 * df))) / math.sqrt(2 / (9 * df))
+    return 0.5 * math.erfc(z / math.sqrt(2))
+
+
+def _part_counts(rows: int, count: Callable[[int, int], np.ndarray]) -> list[np.ndarray]:
+    """The counts of values in each part of the image (its top 1%, 2%, ...): ``count(start, stop)``
+    counts rows start..stop. Each value's count is at an even position for its pair's first value."""
+    parts, total, done = [], None, 0
+    for share in _PARTS:
+        stop = max(1, math.ceil(share * rows))
+        if stop > done:
+            new = count(done, stop).astype(np.float64)
+            total = new if total is None else total + new
+            done = stop
+        parts.append(total)
+    return parts
+
+
+def _pairs_alike(parts: list[np.ndarray], skip: tuple[int, ...] = (), skip_shifted: tuple[int, ...] = ()) -> float | None:
+    """The highest ``_alike`` of the pairs (2k, 2k+1) over the parts in which the shifted pairs
+    (2k+1, 2k+2) can be told apart. ``skip`` and ``skip_shifted`` are pairs left out (by k). None
+    if no part qualifies."""
+    best = None
+    for counts in parts:
+        if counts.sum() < _PART_COUNT:
+            continue
+        pairs = counts.reshape(-1, 2).copy()
+        pairs[list(skip)] = 0
+        shifted = counts[1:-1].reshape(-1, 2).copy()
+        shifted[list(skip_shifted)] = 0
+        control, alike = _alike(shifted[:, 0], shifted[:, 1]), _alike(pairs[:, 0], pairs[:, 1])
+        if control is not None and alike is not None and control < _TELLS:
+            best = alike if best is None else max(best, alike)
+    return best
+
+
+def chi_square_pixels(pixels: np.ndarray) -> float | None:
+    """The chi-square attack on color values (0 to 1; near 1 = lowest bits overwritten), or None if
+    the values are spread too smoothly to tell."""
+    colors = pixels.reshape(*pixels.shape[:2], -1)[..., :3]
+    return _pairs_alike(
+        _part_counts(len(colors), lambda start, stop: np.bincount(colors[start:stop].ravel(), minlength=256))
+    )
+
+
+_LARGEST = 2048  # JPEG values are counted up to this size; larger ones are rare and left out
+
+
+def chi_square_coefficients(carrier) -> float | None:
+    """The chi-square attack on a JPEG carrier's AC values other than 0 and 1 (0 to 1; near 1 =
+    lowest bits overwritten, as JSteg does), or None if they are spread too smoothly to tell. The
+    parts are the top of every channel alike, however its colors are subsampled."""
+    planes = carrier.coefficient_planes()
+    rows = planes[0].shape[0]
+
+    def count(start: int, stop: int) -> np.ndarray:
+        total = np.zeros(2 * _LARGEST, dtype=np.int64)
+        for plane in planes:
+            r = len(plane)
+            part = plane[start * r // rows : stop * r // rows].reshape(-1, 64)[:, 1:].astype(np.int64)
+            part = part[np.abs(part) < _LARGEST] + _LARGEST  # an even offset keeps pairs together
+            total += np.bincount(part, minlength=2 * _LARGEST)
+        return total
+
+    zero = _LARGEST // 2  # the pair (0, 1), and the shifted pairs (-1, 0) and (1, 2)
+    return _pairs_alike(_part_counts(rows, count), skip=(zero,), skip_shifted=(zero - 1, zero))
+
+
+def ale(pixels: np.ndarray) -> float:
+    """The amplitude of the local extrema of each color's histogram (values 2 to 253), relative to
+    what counting noise alone would give, averaged over the colors: about 1.1 for a smooth
+    histogram with only counting noise. For comparing with the original only (see the module's
+    description)."""
+    ratios = []
+    for channel in _color_channels(pixels):
+        h = np.bincount(channel.ravel(), minlength=256).astype(np.float64)
+        n = np.arange(2, 254)
+        amplitude = np.abs(2 * h[n] - h[n - 1] - h[n + 1])
+        extremes = (h[n] - h[n - 1]) * (h[n] - h[n + 1]) > 0
+        if np.count_nonzero(extremes) >= 5:
+            ratios.append(float(amplitude[extremes].sum() / np.sqrt(6 * h[n][extremes]).sum()))
+    return float(np.mean(ratios)) if ratios else float("nan")
 
 
 def _hcf_com(values: np.ndarray) -> float:
@@ -209,7 +381,9 @@ class Test:
     untouched: tuple[float | None, float]
     strong: float  # scores at or above this are far above that range
     strong_means: str  # what a score that high suggests
-    unsuitable: Callable[[object], str | None]  # why the test can't judge an image, if it can't
+    # Why the test can't judge an image, if it can't tell beforehand.
+    unsuitable: Callable[[object], str | None] = lambda carrier: None
+    no_score: str = "This test can't judge this image."  # why, when ``measure`` gives no score
 
     def verdict(self, score: float) -> Verdict:
         if score >= self.strong:
@@ -229,17 +403,16 @@ class Finding:
         return Verdict.CANT_JUDGE if self.score is None else self.test.verdict(self.score)
 
 
-_MIN_PAIRS = 10_000  # fewer neighboring values than this give too rough an estimate
 _MIN_BLOCKS = 1_000  # likewise, for blocks of a JPEG (about 256 x 256 pixels)
 _RESAVED_DIP = 0.25  # dips this deep or deeper mean a JPEG was re-saved (``recompression_dip``)
 _COMBED = 0.02  # this share of gaps or more means the colors were stretched (``histogram_gaps``)
 
 
-def _spa_unsuitable(carrier) -> str | None:
-    pixels = carrier.rgb()
-    if min(len(_unsaturated_pairs(c)[0]) for c in _color_channels(pixels)) < _MIN_PAIRS:
-        return "The image is too small, or too much of it is pure black or white, to estimate this."
-    if histogram_gaps(pixels) >= _COMBED:
+_FEW = "The image is too small, or too much of it is pure black or white, to estimate this."
+
+
+def _combed(carrier) -> str | None:
+    if histogram_gaps(carrier.rgb()) >= _COMBED:
         return (
             "Some color values are missing from this image while their neighbors are common, as "
             "after stretching its contrast, which throws this test off."
@@ -270,7 +443,8 @@ SAMPLE_PAIRS = Test(
     untouched=(None, 0.10),
     strong=0.20,  # overwriting 20% of values gave +19.6 to +24.5
     strong_means="Looks like the lowest bits of many color values were overwritten.",
-    unsuitable=_spa_unsuitable,
+    unsuitable=_combed,
+    no_score=_FEW,
 )
 
 CALIBRATION = Test(
@@ -284,15 +458,74 @@ CALIBRATION = Test(
     unsuitable=_calibration_unsuitable,
 )
 
-TESTS = (SAMPLE_PAIRS, CALIBRATION)
+RS_ANALYSIS = Test(
+    name="RS analysis",
+    looks_for="lowest bits of color values overwritten",
+    kind="PNG",
+    measure=lambda carrier: rs(carrier.rgb()),
+    untouched=(None, 0.10),  # measured -2.8 to +8.4, as for SPA highest in resized copies
+    strong=0.20,  # overwriting 20% of values gave +20.2 to +23.2
+    strong_means="Looks like the lowest bits of many color values were overwritten.",
+    unsuitable=_combed,
+    no_score=_FEW,
+)
+
+_SMOOTH = "The values are spread too smoothly for this test to tell pairs of them apart."
+
+CHI_SQUARE_PIXELS = Test(
+    name="Chi-square attack",
+    looks_for="lowest bits of color values overwritten, all of them or from the top of the image",
+    kind="PNG",
+    measure=lambda carrier: chi_square_pixels(carrier.rgb()),
+    untouched=(None, 0.2),  # measured 0 to 0.09
+    strong=0.9,  # overwriting every value, or 2% or more of them from the top, gave 1.0
+    strong_means="Pairs of color values are as even as overwriting their lowest bits makes them.",
+    no_score=_SMOOTH,
+)
+
+CHI_SQUARE_COEFFICIENTS = Test(
+    name="Chi-square attack",
+    looks_for="lowest bits of stored JPEG values overwritten (JSteg-style), all or from the top",
+    kind="JPEG",
+    measure=chi_square_coefficients,
+    untouched=(None, 0.01),  # measured 0.000 in every photo, re-saved ones too
+    strong=0.5,  # overwriting every value gave 1.0, from the top 5% of the image 0.57 to 1.0
+    strong_means="Pairs of stored values are as even as overwriting their lowest bits makes them.",
+    no_score=_SMOOTH,
+)
+
+TESTS = (SAMPLE_PAIRS, RS_ANALYSIS, CHI_SQUARE_PIXELS, CALIBRATION, CHI_SQUARE_COEFFICIENTS)
+
+
+class _Decoded:
+    """A carrier whose picture is decoded once, for all the tests (``rgb`` copies it each time)."""
+
+    def __init__(self, carrier):
+        self._carrier, self._rgb = carrier, None
+
+    def __getattr__(self, name):
+        return getattr(self._carrier, name)
+
+    def rgb(self) -> np.ndarray:
+        if self._rgb is None:
+            self._rgb = self._carrier.rgb()
+        return self._rgb
 
 
 def check(carrier) -> list[Finding]:
     """Every test that applies to the carrier, with its score or why it can't judge the image."""
+    carrier = _Decoded(carrier)
     findings = []
     for test in TESTS:
         if test.kind != carrier.kind:
             continue
         reason = test.unsuitable(carrier)
-        findings.append(Finding(test, None, reason) if reason else Finding(test, test.measure(carrier)))
+        if reason:
+            findings.append(Finding(test, None, reason))
+            continue
+        score = test.measure(carrier)
+        if score is None or math.isnan(score):
+            findings.append(Finding(test, None, test.no_score))
+        else:
+            findings.append(Finding(test, score))
     return findings
