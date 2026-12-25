@@ -187,6 +187,14 @@ def test_verdicts_follow_the_ranges():
     assert one_sided.verdict(-0.5) is Verdict.NORMAL  # far below zero is no sign of overwritten bits
 
 
+def test_check_says_how_far_along_it_is(covers):
+    for cover in covers.values():
+        shares = []
+        detect.check(open_carrier(cover), shares.append)
+        assert shares == sorted(shares) and 0 < shares[0] < 1 and shares[-1] == 1.0
+        assert len(shares) == len(detect.tests_for(open_carrier(cover)))
+
+
 def test_each_image_gets_the_tests_for_its_format(covers):
     assert list(findings(covers["PNG"])) == [SPA, RS, CHI_PIXELS]
     assert list(findings(covers["JPEG"])) == [CALIBRATION, CHI_JPEG]

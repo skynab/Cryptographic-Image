@@ -1,4 +1,4 @@
-"""Command-line interface: ``stego capacity | embed | extract | keygen | pubkey``."""
+"""Command-line interface: ``stego capacity | embed | extract | keygen | pubkey | check``."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from stego import core, keys, notes
+from stego import core, detect, keys, notes
 from stego.carriers import open_carrier
 from stego.errors import StegoError
 
@@ -78,6 +78,13 @@ def build_parser() -> argparse.ArgumentParser:
     pub = sub.add_parser("pubkey", help="Show the public key of a private key file.")
     pub.add_argument("key", help="Private key file.")
 
+    chk = sub.add_parser(
+        "check",
+        help="Run well-known tests for hidden data on images. They can't prove that nothing is "
+        "hidden, and need no passphrase.",
+    )
+    chk.add_argument("images", nargs="+", metavar="image", help="Images to check.")
+
     return parser
 
 
@@ -116,7 +123,7 @@ def _check_output(path: Path, force: bool) -> None:
 
 
 class _ProgressLine:
-    """How far along hiding is, as "Hiding the message… 45%" on one line that keeps being
+    """How far along slow work is, as "Hiding the message… 45%" on one line that keeps being
     rewritten. Only on a terminal: piped or saved output gets none of it."""
 
     def __init__(self, label: str = "Hiding the message…"):
@@ -245,12 +252,39 @@ def _pubkey(args: argparse.Namespace) -> int:
     return 0
 
 
+def _check(args: argparse.Namespace) -> int:
+    failed = reported = False
+    for image in args.images:
+        progress = _ProgressLine(f"Checking {image}…")
+        try:
+            carrier = open_carrier(image)
+            findings = detect.check(carrier, progress)
+        except (StegoError, OSError) as error:  # report it, and go on with the other images
+            progress.clear()
+            print(f"stego: {notes.describe(error)}", file=sys.stderr)
+            failed = True
+            continue
+        progress.clear()
+        if reported:
+            print()
+        reported = True
+        print(f"{image}: {carrier.kind} image")
+        for finding in findings:
+            print(f"  {notes.finding_line(finding)}")
+        print(f"  {notes.check_summary(findings)}")
+    if reported:
+        print()
+        print(notes.CHECK_NOTE)
+    return 1 if failed else 0
+
+
 _COMMANDS = {
     "capacity": _capacity,
     "embed": _embed,
     "extract": _extract,
     "keygen": _keygen,
     "pubkey": _pubkey,
+    "check": _check,
 }
 
 

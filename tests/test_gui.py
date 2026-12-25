@@ -11,6 +11,7 @@ import pytest
 
 tk = pytest.importorskip("tkinter")
 
+import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
 
 from images import natural_like, photo_like  # noqa: E402
@@ -412,6 +413,7 @@ def test_each_page_has_one_main_button_in_the_accent_color(app):
         app.hide_page: [app.hide_page.hide_button],
         app.read_page: [app.read_page.read_button],
         app.keys_page: [app.keys_page.make_button],
+        app.check_page: [app.check_page.check_button],
     }
 
 
@@ -425,3 +427,49 @@ def test_the_look_is_made_once_per_window(app, root):
 def test_field_labels_line_up_across_cards(app):
     widths = {int(card.grid_columnconfigure(0, "minsize")) for page in app.pages for card in page.cards}
     assert len(widths) == 1 and widths.pop() >= max(l.winfo_reqwidth() for l in app.hide_page.field_labels)
+
+
+def labels(frame):
+    return [child.cget("text") for child in frame.winfo_children()]
+
+
+def test_check_an_image(app, tmp_path, monkeypatch):
+    page = app.check_page
+    assert labels(page.results) == ["The tests' results appear here."]
+    image = tmp_path / "camera.jpg"
+    natural_like((1280, 960), seed=5).resize((640, 480)).save(image, quality=85)
+    choose(monkeypatch, image)
+    page.choose_image()
+    page.check_button.invoke()
+    finish(app)
+    shown = labels(page.results)
+    assert shown[0] == "Calibration" and shown[1] == "Looks for stored JPEG values changed by one."
+    assert shown[2].endswith("untouched photos -4% to +4%. Normal.")
+    assert "Chi-square attack" in shown
+    assert status(page) == "No test found anything outside the range of untouched photos."
+    assert str(page.status_bar.cget("style")) == "Info.InfoBar.TFrame"  # news, not "all clear"
+
+
+def test_check_shows_what_stands_out(app, tmp_path, monkeypatch):
+    pixels = np.array(natural_like((640, 480), seed=3))
+    pixels = (pixels & 0xFE) | np.random.default_rng(0).integers(0, 2, pixels.shape).astype(np.uint8)
+    image = tmp_path / "crude.png"
+    Image.fromarray(pixels).save(image)
+    page = app.check_page
+    choose(monkeypatch, image)
+    page.choose_image()
+    page.check_button.invoke()
+    finish(app)
+    assert "found strong signs" in status(page)
+    assert str(page.status_bar.cget("style")) == "Caution.InfoBar.TFrame"
+    colored = [c for c in page.results.winfo_children() if str(c.cget("foreground")) == gui._ERROR]
+    assert colored and colored[0].cget("text").startswith("+")  # SPA's estimate, far outside its range
+
+    choose(monkeypatch, tmp_path / "another.png")
+    page.choose_image()  # a new image clears the old results
+    assert labels(page.results) == ["The tests' results appear here."] and status(page) == ""
+
+
+def test_check_needs_an_image(app):
+    app.check_page.check_button.invoke()
+    assert status(app.check_page) == "Choose the image to check."

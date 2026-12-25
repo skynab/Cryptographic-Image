@@ -1,4 +1,4 @@
-"""Open the real Cryptographic Image window and click through it: hide, read, make keys.
+"""Open the real Cryptographic Image window and click through it: hide, read, make keys, check.
 
 Each step is checked, and a picture of the window is saved after it. File dialogs are answered
 by this script (it has no way to click in them); everything else goes through the window's own
@@ -20,6 +20,7 @@ import tkinter as tk
 from ctypes import wintypes
 from pathlib import Path
 
+import numpy as np
 import stego
 from PIL import Image
 from stego import gui
@@ -27,7 +28,7 @@ from stego.crypto import DEFAULT_KDF, KdfParams
 
 TESTS = Path(stego.__file__).resolve().parents[2] / "tests"
 sys.path.insert(0, str(TESTS))
-from images import natural_like  # noqa: E402  (the tests' generated photo)
+from images import camera_like, natural_like  # noqa: E402  (the tests' generated photos)
 
 PASS = "correct horse battery staple"
 MESSAGE = "Meet at the café at 9.\nBring the blue notebook."
@@ -140,9 +141,9 @@ def main() -> int:
     capture(root, out / "1-start.png")
     step("window opened", root.title() == "Cryptographic Image" and root.winfo_viewable() == 1)
 
-    # Hide a message in a generated JPEG.
+    # Hide a message in a generated JPEG (camera-like, so the check below judges it as a photo).
     cover = out / "cover.jpg"
-    natural_like().save(cover, quality=92)
+    camera_like(size=(1024, 768)).save(cover, quality=85)
     hide = app.hide_page
     answer_dialogs_with(cover)
     hide.choose_cover()
@@ -183,6 +184,27 @@ def main() -> int:
     capture(root, out / "5-keys.png")
     public = keys_page.public.get()
     step("key pair made", public.startswith("pub1") and key_file.exists(), status(keys_page))
+
+    # Check the result, then a picture whose lowest bits were all overwritten.
+    app.notebook.select(app.check_page.frame)
+    check = app.check_page
+    answer_dialogs_with(result)
+    check.choose_image()
+    check.check_button.invoke()
+    wait(app)
+    capture(root, out / "6-check.png")
+    shown = len(check.findings)
+    step("result checked", shown == 2 and status(check).startswith("No test found"), f"{shown} / {status(check)}")
+    crude = out / "crude.png"
+    pixels = np.array(natural_like(size=(640, 480), seed=3))
+    pixels = (pixels & 0xFE) | np.random.default_rng(0).integers(0, 2, pixels.shape).astype(np.uint8)
+    Image.fromarray(pixels).save(crude)
+    answer_dialogs_with(crude)
+    check.choose_image()
+    check.check_button.invoke()
+    wait(app)
+    capture(root, out / "7-check-crude.png")
+    step("crude hiding flagged", "strong signs" in status(check), status(check))
 
     print(f"pictures and files: {out}")
     print(f"took {time.monotonic() - started:.1f} s")

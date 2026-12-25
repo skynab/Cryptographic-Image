@@ -5,6 +5,7 @@ import io
 import os
 import sys
 
+import numpy as np
 import pytest
 
 from PIL import Image
@@ -340,3 +341,50 @@ def test_any_message_can_be_redirected_to_a_file(cover, tmp_path, type_passphras
     assert main(["extract", str(out)]) == 0
     redirected.flush()
     assert redirected.buffer.getvalue().decode("utf-8").replace("\r\n", "\n") == message + "\n"
+
+
+def test_check_reports_every_test_and_needs_no_passphrase(tmp_path, type_passphrases, capsys):
+    type_passphrases()  # no prompt expected
+    camera = tmp_path / "camera.jpg"
+    natural_like((1280, 960), seed=5).resize((640, 480)).save(camera, quality=85)
+    assert main(["check", str(camera)]) == 0
+    output = capsys.readouterr().out
+    assert f"{camera}: JPEG image" in output
+    assert "  Calibration (stored JPEG values changed by one): " in output
+    assert "  Chi-square attack (" in output
+    assert "No test found anything outside the range of untouched photos." in output
+    assert output.rstrip().endswith("with nothing hidden.")  # what the results do and don't mean
+
+
+def test_check_flags_crude_hiding(tmp_path, capsys):
+    pixels = np.array(natural_like((640, 480), seed=3))
+    pixels &= 0xFE  # every lowest bit overwritten, with zeros
+    pixels |= np.random.default_rng(0).integers(0, 2, pixels.shape).astype(np.uint8)
+    Image.fromarray(pixels).save(tmp_path / "crude.png")
+    assert main(["check", str(tmp_path / "crude.png")]) == 0
+    output = capsys.readouterr().out
+    assert "Far outside that range. Looks like the lowest bits of many color values were overwritten." in output
+    assert "All 3 tests found strong signs of the hiding they look for." in output
+
+
+def test_check_goes_on_after_an_image_it_cant_read(cover, tmp_path, capsys):
+    (tmp_path / "notes.txt").write_text("not an image")
+    assert main(["check", str(tmp_path / "notes.txt"), str(cover)]) == 1
+    captured = capsys.readouterr()
+    assert "notes.txt isn't an image this tool can read" in captured.err
+    assert f"{cover}: PNG image" in captured.out and not captured.out.startswith("\n")
+
+
+def test_check_texts():
+    from stego import detect, notes
+
+    assert notes.untouched_text(detect.CALIBRATION) == "-4% to +4%"
+    assert notes.untouched_text(detect.SAMPLE_PAIRS) == "up to +10%"
+    assert notes.untouched_text(detect.CHI_SQUARE_COEFFICIENTS) == "up to 0.01"
+    assert notes.score_text(detect.SAMPLE_PAIRS, 0.0149) == "+1.5%"
+    assert notes.score_text(detect.CHI_SQUARE_PIXELS, 0.991) == "0.99"
+    found = detect.Finding(detect.CALIBRATION, 0.051)
+    assert notes.finding_details(found) == "+5.1%; untouched photos -4% to +4%. Unusual: outside that range."
+    assert notes.check_summary([found]) == "The test scored outside the range of untouched photos."
+    normal = detect.Finding(detect.CHI_SQUARE_COEFFICIENTS, 0.0)
+    assert notes.check_summary([found, normal]) == "1 of the 2 tests scored outside the range of untouched photos."

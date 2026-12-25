@@ -55,6 +55,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from stego import dct
+from stego.progress import Report, nothing
 
 # --- Scores ----------------------------------------------------------------------------------
 
@@ -384,6 +385,8 @@ class Test:
     # Why the test can't judge an image, if it can't tell beforehand.
     unsuitable: Callable[[object], str | None] = lambda carrier: None
     no_score: str = "This test can't judge this image."  # why, when ``measure`` gives no score
+    percent: bool = True  # the score is a share, shown in percent (else a number from 0 to 1)
+    cost: float = 1.0  # about how long it takes, relative to the others (for the progress bar)
 
     def verdict(self, score: float) -> Verdict:
         if score >= self.strong:
@@ -445,6 +448,7 @@ SAMPLE_PAIRS = Test(
     strong_means="Looks like the lowest bits of many color values were overwritten.",
     unsuitable=_combed,
     no_score=_FEW,
+    cost=3.0,
 )
 
 CALIBRATION = Test(
@@ -456,6 +460,7 @@ CALIBRATION = Test(
     strong=0.08,  # changing 10% of the values gave +8.2 to +11.7
     strong_means="Looks like many of the stored values were changed.",
     unsuitable=_calibration_unsuitable,
+    cost=1.5,
 )
 
 RS_ANALYSIS = Test(
@@ -468,6 +473,7 @@ RS_ANALYSIS = Test(
     strong_means="Looks like the lowest bits of many color values were overwritten.",
     unsuitable=_combed,
     no_score=_FEW,
+    cost=4.0,
 )
 
 _SMOOTH = "The values are spread too smoothly for this test to tell pairs of them apart."
@@ -481,17 +487,21 @@ CHI_SQUARE_PIXELS = Test(
     strong=0.9,  # overwriting every value, or 2% or more of them from the top, gave 1.0
     strong_means="Pairs of color values are as even as overwriting their lowest bits makes them.",
     no_score=_SMOOTH,
+    percent=False,
+    cost=0.3,
 )
 
 CHI_SQUARE_COEFFICIENTS = Test(
     name="Chi-square attack",
-    looks_for="lowest bits of stored JPEG values overwritten (JSteg-style), all or from the top",
+    looks_for="lowest bits of stored JPEG values overwritten, as JSteg does, all of them or from the top",
     kind="JPEG",
     measure=chi_square_coefficients,
     untouched=(None, 0.01),  # measured 0.000 in every photo, re-saved ones too
     strong=0.5,  # overwriting every value gave 1.0, from the top 5% of the image 0.57 to 1.0
     strong_means="Pairs of stored values are as even as overwriting their lowest bits makes them.",
     no_score=_SMOOTH,
+    percent=False,
+    cost=1.5,
 )
 
 TESTS = (SAMPLE_PAIRS, RS_ANALYSIS, CHI_SQUARE_PIXELS, CALIBRATION, CHI_SQUARE_COEFFICIENTS)
@@ -512,13 +522,22 @@ class _Decoded:
         return self._rgb
 
 
-def check(carrier) -> list[Finding]:
-    """Every test that applies to the carrier, with its score or why it can't judge the image."""
+def tests_for(carrier) -> list[Test]:
+    """The tests that apply to the carrier's format."""
+    return [test for test in TESTS if test.kind == carrier.kind]
+
+
+def check(carrier, progress: Report = nothing) -> list[Finding]:
+    """Every test that applies to the carrier, with its score or why it can't judge the image.
+    ``progress`` hears how far along it is (0 to 1), after each test."""
+    tests = tests_for(carrier)
+    total, done = sum(test.cost for test in tests), 0.0
     carrier = _Decoded(carrier)
     findings = []
-    for test in TESTS:
-        if test.kind != carrier.kind:
-            continue
+    for test in tests:
+        if findings:
+            progress(done / total)
+        done += test.cost
         reason = test.unsuitable(carrier)
         if reason:
             findings.append(Finding(test, None, reason))
@@ -528,4 +547,5 @@ def check(carrier) -> list[Finding]:
             findings.append(Finding(test, None, test.no_score))
         else:
             findings.append(Finding(test, score))
+    progress(1.0)
     return findings

@@ -1,8 +1,9 @@
 """A small window for hiding and reading messages, for use without a terminal.
 
 Start it with ``stego-gui`` (installed with the package) or ``python -m stego.gui``. It does what
-the ``stego`` command does, with the same checks, settings and files. Three pages: hide a message
-(with a passphrase or for someone's public key), read one, and make or show keys.
+the ``stego`` command does, with the same checks, settings and files. Four pages: hide a message
+(with a passphrase or for someone's public key), read one, make or show keys, and check an image
+with well-known tests for hidden data.
 
 Nothing is written anywhere except the files you choose: no settings, no list of recent files, no
 log. Passphrases are cleared from the window after each use. Slow work runs in the background, so
@@ -22,7 +23,7 @@ from importlib import resources
 from pathlib import Path
 from tkinter import filedialog, ttk
 
-from stego import core, keys, notes, theme
+from stego import core, detect, keys, notes, theme
 from stego.carriers import open_carrier
 from stego.crypto import DEFAULT_KDF, KEY_OVERHEAD, OVERHEAD, KdfParams, packed_size
 from stego.errors import StegoError
@@ -62,9 +63,11 @@ class App:
         self.hide_page = HidePage(self.notebook, self)
         self.read_page = ReadPage(self.notebook, self)
         self.keys_page = KeysPage(self.notebook, self)
+        self.check_page = CheckPage(self.notebook, self)
         self.notebook.add(self.hide_page.frame, text="Hide a message")
         self.notebook.add(self.read_page.frame, text="Read a message")
         self.notebook.add(self.keys_page.frame, text="Keys")
+        self.notebook.add(self.check_page.frame, text="Check an image")
         self._line_up_labels()
         root.protocol("WM_DELETE_WINDOW", self.close)
 
@@ -78,7 +81,7 @@ class App:
 
     @property
     def pages(self) -> list[_Page]:
-        return [self.hide_page, self.read_page, self.keys_page]
+        return [self.hide_page, self.read_page, self.keys_page, self.check_page]
 
     @property
     def busy(self) -> bool:
@@ -333,10 +336,10 @@ class _Page:
 
     # --- Running ---
 
-    def set_status(self, text: str, *, error: bool = False, success: bool = False) -> None:
-        """Shows ``text`` under the page: as a problem (``error``), as done (``success``), or as
-        news. No text hides the status bar."""
-        kind = "Critical" if error else "Success" if success else "Info"
+    def set_status(self, text: str, *, error: bool = False, success: bool = False, caution: bool = False) -> None:
+        """Shows ``text`` under the page: as a problem (``error``), as done (``success``), as a
+        warning (``caution``), or as news. No text hides the status bar."""
+        kind = "Critical" if error else "Success" if success else "Caution" if caution else "Info"
         self.status_bar.configure(style=f"{kind}.InfoBar.TFrame")
         self.status_icon.configure(style=f"{kind}.InfoBar.TLabel", image=self.theme.icons[kind])
         self.status.configure(text=text, style=f"{kind}.InfoBar.TLabel")
@@ -876,6 +879,93 @@ def _ignore_editing(event: tk.Event) -> str | None:
     if event.keysym in _READ_ONLY_KEYS or (control and event.keysym.lower() in {"c", "a"}):
         return None
     return "break"
+
+
+class CheckPage(_Page):
+    def __init__(self, notebook: ttk.Notebook, app: App):
+        super().__init__(notebook, app)
+        self.image = tk.StringVar()
+        self.findings: list[detect.Finding] = []
+
+        with self._card():
+            intro = ttk.Label(
+                self.area,
+                style="Description.TLabel",
+                wraplength=self.px(_WRAP),
+                justify="left",
+                text=f"{notes.CHECK_INTRO} {notes.CHECK_NOTE}",
+            )
+            self._wraps(self._place(intro, row=self._next_row(), column=0, columnspan=3, sticky="w"), across=True)
+            self._file_row("Image:", self.image, self.choose_image)
+        self.check_button = self._action_row("Check the image", self.check_image, accent=True)
+
+        with self._card(grow=True):
+            self.results = ttk.Frame(self.area, style="OnCard.TFrame")
+            self._place(self.results, row=self._next_row(), column=0, columnspan=3, sticky="nsew")
+            self.results.columnconfigure(0, weight=1)
+            self.results.bind("<Configure>", self._rewrap_results)
+        self._status_rows()
+        self._show([])
+
+    def choose_image(self) -> None:
+        path = filedialog.askopenfilename(parent=self.frame, title="Choose an image to check", filetypes=_IMAGES)
+        if path:
+            self.image.set(path)
+            self._show([])
+            self.set_status("")
+
+    def check_image(self) -> None:
+        image = Path(self.image.get().strip())
+        self._show([])
+        if not image.name:
+            self.set_status("Choose the image to check.", error=True)
+            return
+
+        def work(report) -> list[detect.Finding]:
+            return detect.check(open_carrier(image), report)
+
+        def done(findings: list[detect.Finding]) -> None:
+            self._show(findings)
+            self.set_status(notes.check_summary(findings), caution=notes.check_found_something(findings))
+
+        self._in_background(work, done, "Checking the image…", measured=True)
+
+    def _show(self, findings: list[detect.Finding]) -> None:
+        """Show each test's finding, or (with none) say where they will appear."""
+        self.findings = findings
+        for child in self.results.winfo_children():
+            child.destroy()
+        if not findings:
+            ttk.Label(
+                self.results, style="Description.TLabel", justify="left",
+                text="The tests' results appear here.",
+            ).grid(row=0, column=0, sticky="w")
+        colors = {detect.Verdict.UNUSUAL: _WARNING, detect.Verdict.STRONG: _ERROR}
+        for number, finding in enumerate(findings):
+            row = 3 * number
+            space = (self.px(2 * theme.GAP) if number else 0, 0)
+            ttk.Label(self.results, style="Card.TLabel", text=finding.test.name).grid(
+                row=row, column=0, sticky="w", pady=space
+            )
+            looks_for = finding.test.looks_for
+            ttk.Label(
+                self.results, style="Note.TLabel", justify="left",
+                text=f"Looks for {looks_for}.",
+            ).grid(row=row + 1, column=0, sticky="w")
+            details = ttk.Label(
+                self.results, style="Card.TLabel", justify="left", text=notes.finding_details(finding)
+            )
+            if finding.verdict in colors:
+                details.configure(foreground=colors[finding.verdict])
+            details.grid(row=row + 2, column=0, sticky="w", pady=(self.px(2), 0))
+        self._rewrap_results()
+
+    def _rewrap_results(self, event: tk.Event | None = None) -> None:
+        width = event.width if event is not None else self.results.winfo_width()
+        wrap = max(self.px(200), width)
+        for label in self.results.winfo_children():
+            if str(label.cget("wraplength")) != str(wrap):
+                label.configure(wraplength=wrap)
 
 
 def _sharp_on_high_dpi() -> None:

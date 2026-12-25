@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from os import PathLike
 from pathlib import Path
 
 from stego.carriers import MIN_FIT
+from stego.detect import Finding, Test, Verdict
 from stego.errors import StegoError
 
 AFTER_HIDING = (
@@ -37,6 +39,13 @@ SHORT_PASSPHRASE_NOTE = (
     "they like; several random words make it far stronger."
 )
 COMPRESSION_NOTE = "Text usually compresses, so somewhat longer text often fits too."
+CHECK_INTRO = "Run well-known tests for hidden data on an image."
+CHECK_NOTE = (
+    "Each test looks for one kind of hiding and compares the image with untouched photos. A normal "
+    "score doesn't prove that nothing is hidden: most of these tests are built to catch cruder "
+    "hiding than this tool's. And pictures that were edited, or made by a computer, can score "
+    "outside the range with nothing hidden."
+)
 
 
 def check_passphrase(passphrase: str, repeated: str | None = None) -> None:
@@ -93,3 +102,80 @@ def describe(error: Exception) -> str:
     if isinstance(error, OSError) and error.filename and error.strerror:
         return f"{error.filename}: {error.strerror}"
     return str(error)
+
+
+# --- Checking images (``stego.detect``) -------------------------------------------------------
+
+
+def score_text(test: Test, score: float) -> str:
+    return f"{100 * score:+.1f}%" if test.percent else f"{score:.2f}"
+
+
+def _end_text(test: Test, value: float) -> str:
+    return f"{round(100 * value, 2):+g}%" if test.percent else f"{value:g}"
+
+
+def untouched_text(test: Test) -> str:
+    """The range of scores untouched photos had, such as "up to +10%"."""
+    low, high = test.untouched
+    if low is None:
+        return f"up to {_end_text(test, high)}"
+    return f"{_end_text(test, low)} to {_end_text(test, high)}"
+
+
+def verdict_text(finding: Finding) -> str:
+    """The verdict, after the score and the range of untouched photos (``finding_details``)."""
+    verdict = finding.verdict
+    if verdict is Verdict.CANT_JUDGE:
+        return f"Can't judge. {finding.reason}"
+    if verdict is Verdict.NORMAL:
+        return "Normal."
+    if verdict is Verdict.UNUSUAL:
+        return "Unusual: outside that range."
+    return f"Far outside that range. {finding.test.strong_means}"
+
+
+def finding_details(finding: Finding) -> str:
+    """The score, the range of untouched photos and the verdict, such as "+1.5%; untouched photos
+    up to +10%. Normal."."""
+    if finding.score is None:
+        return verdict_text(finding)
+    test = finding.test
+    return f"{score_text(test, finding.score)}; untouched photos {untouched_text(test)}. {verdict_text(finding)}"
+
+
+def finding_line(finding: Finding) -> str:
+    """One line for a test: its name, what it looks for, and ``finding_details``."""
+    return f"{finding.test.name} ({finding.test.looks_for}): {finding_details(finding)}"
+
+
+def check_summary(findings: list[Finding]) -> str:
+    """What the tests found, all together."""
+    counts = Counter(finding.verdict for finding in findings)
+    tests = f"the {len(findings)} tests"
+
+    def how_many(verdict: Verdict) -> str:
+        if len(findings) == 1:
+            return "The test"
+        if counts[verdict] == len(findings):
+            return f"All {len(findings)} tests"
+        return f"{counts[verdict]} of {tests}"
+
+    if counts[Verdict.STRONG]:
+        they = "it looks" if len(findings) == 1 else "they look"
+        return f"{how_many(Verdict.STRONG)} found strong signs of the hiding {they} for."
+    if counts[Verdict.UNUSUAL]:
+        return f"{how_many(Verdict.UNUSUAL)} scored outside the range of untouched photos."
+    if counts[Verdict.CANT_JUDGE] == len(findings):
+        return "None of the tests could judge this image."
+    if counts[Verdict.CANT_JUDGE]:
+        return (
+            f"The tests that could judge this image found nothing outside the range of untouched "
+            f"photos ({counts[Verdict.CANT_JUDGE]} of {tests} couldn't)."
+        )
+    return "No test found anything outside the range of untouched photos."
+
+
+def check_found_something(findings: list[Finding]) -> bool:
+    """Whether any test scored outside the range of untouched photos."""
+    return any(finding.verdict in (Verdict.UNUSUAL, Verdict.STRONG) for finding in findings)

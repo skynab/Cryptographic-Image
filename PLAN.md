@@ -571,13 +571,32 @@ elsewhere. Ground rules:
   - **Speed:** `detect.check` takes under 3 s for a JPEG and 5.7 s for a 20 MP PNG,
     after the tests were made to share one decoded picture and 16-bit values (9.2 s
     before; the scores are unchanged). 9c needs a progress bar for large PNGs.
-- [ ] **9c. `stego check` and a "Check an image" page.** `stego check photo.jpg
-  [more ...]` prints one line per test: what it looks for, the score, the normal
-  range and the verdict. The window gets a fourth page showing the same, worked out
-  in the background with the progress bar. Texts are shared through
-  `src/stego/notes.py`, including a line on what a result does and doesn't mean.
-  Possibly also the image's lowest bits drawn as a picture (Westfeld & Pfitzmann's
-  "visual attack"), which shows crude hiding at a glance.
+- [x] **9c. `stego check` and a "Check an image" page.** Done:
+  - **Command:** `stego check photo.jpg [more ...]` prints, for each image, one
+    line per test (its name, what it looks for, the score, the range of untouched
+    photos and the verdict) and a summary, then what the results do and don't mean.
+    An image it can't read is reported and the others are still checked; the exit
+    code is then 1. Large images show "Checking photo.png… 40%" on a terminal. No
+    passphrase is asked for.
+  - **Window:** a fourth page, *Check an image*: choose the image, press *Check the
+    image*; it works in the background with the progress bar. Each test shows its
+    name, what it looks for, and the score, range and verdict, in amber when unusual
+    and red when far outside the range. The summary goes in the status bar, as news
+    when nothing stands out (not as "all clear") and as a warning when something
+    does. Choosing another image clears the old results.
+  - **Texts** are shared through `src/stego/notes.py`: the verdicts, the summary
+    ("All 3 tests found strong signs…", "The tests that could judge this image found
+    nothing…"), and `CHECK_NOTE`, on what a result does and doesn't mean, shown on
+    the page and after the command's output.
+  - `detect.check` reports how far along it is after each test, weighted by how
+    long each takes on a 20 MP photo (RS analysis is the slowest).
+  - The run-gui skill's driver now also checks the hidden result (both tests find
+    nothing) and a picture with every lowest bit overwritten (all three tests find
+    strong signs). Its cover is a `camera_like` JPEG at quality 85: plain
+    `natural_like` ones at high quality score far outside the calibration range.
+  - Not done: the lowest bits drawn as a picture ("visual attack"). It is known to
+    show crude hiding mainly in pictures with large flat areas; in camera photos the
+    lowest bits look like noise anyway (not tried here). It can be added later.
 - [ ] **9d. Every result checked before it is saved.** Hiding already holds the
   original in memory, so the tests run on it and on the result before anything is
   written, and the shift is reported: "the tests see no change beyond what
@@ -633,6 +652,7 @@ stego embed photo.jpg -o out.jpg --to pub1...    (only the key's owner can read 
 stego extract out.jpg --key my.key               (asks for the key file's passphrase)
 stego embed photo.jpg -o out.jpg --sturdy        (survives re-saving; reading needs no option)
 stego embed photo.jpg -o out.jpg --sturdy --fit 1600   (shrinks it first, for apps that shrink photos)
+stego check photo.jpg                            (well-known tests for hidden data; no passphrase)
 ```
 
 ## Limits to know up front

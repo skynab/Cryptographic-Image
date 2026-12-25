@@ -35,8 +35,8 @@ PowerShell saves every command you type, including the message.
 If you'd rather not use a terminal, `stego-gui` opens a small window that does the
 same: one page hides a message (choose the image, type the message, lock it with a
 passphrase or someone's public key, then choose where to save), one reads a message,
-and one makes keys. It saves nothing but the files you
-choose, though Windows' own file dialogs remember recently used folders, as they do
+one makes keys, and one checks an image for hidden data (see below). It saves nothing
+but the files you choose, though Windows' own file dialogs remember recently used folders, as they do
 for every program.
 
 Share the result exactly as it is (email attachment, cloud link). Apps that re-save
@@ -61,6 +61,19 @@ stego embed photo.jpg -o out.jpg --sturdy          # works with --to as well
 stego embed photo.jpg -o out.jpg --sturdy --fit 1600
 stego extract resaved.jpg                         # the same as for any other image
 ```
+
+To see what well-known detection tests make of an image, yours or one you were sent,
+check it (or use the window's *Check an image* page). Each test looks for one kind of
+hiding and its score is compared with those of untouched photos; no passphrase is
+needed or asked for:
+
+```powershell
+stego check out.jpg                               # or several images at once
+```
+
+A normal result doesn't prove that nothing is hidden: most of these tests are built to
+catch cruder hiding than this tool's, and this tool's own results pass them. Pictures
+that were edited or made by a computer can score outside the range with nothing hidden.
 
 ## Standalone Windows programs
 
