@@ -1,2 +1,77 @@
 # Cryptographic-Image
 Small project for making a program that takes messages, encrypts them, embeds that information into an image, then alternately allows you to decrypt an image.
+
+See [PLAN.md](PLAN.md) for the design and build steps.
+
+## Usage
+
+Works with JPEG and PNG images. A JPEG straight from a camera or phone is the best
+choice: the message goes into its compression data, so any change looks like ordinary
+JPEG noise. The result keeps the original's format (JPEG in, JPEG out).
+
+```powershell
+stego capacity photo.jpg                          # how much can be hidden safely
+stego embed photo.jpg -o out.jpg                  # asks for the message, then a passphrase twice
+stego extract out.jpg                             # asks for the passphrase, prints the message
+stego extract out.jpg -o message.txt              # or save it to a file
+```
+
+Instead of agreeing on a passphrase, the person who should read the message can make
+a key pair and send you their public key (it starts with `pub1`):
+
+```powershell
+stego keygen -o my.key                            # they make keys; prints their public key
+stego embed photo.jpg -o out.jpg --to pub1...     # you hide a message only they can read
+stego extract out.jpg --key my.key                # they read it with their key file
+```
+
+The key file is locked with its own passphrase. Keep it, and that passphrase, safe:
+without both, messages hidden for the key can't be read by anyone.
+
+Typing the message at the prompt keeps it out of your shell's history. You can also
+use `-f message.txt` to read it from a file, or `-m "message"` for quick tests, but
+PowerShell saves every command you type, including the message.
+
+If you'd rather not use a terminal, `stego-gui` opens a small window that does the
+same: one page hides a message (choose the image, type the message, lock it with a
+passphrase or someone's public key, then choose where to save), one reads a message,
+and one makes keys. It saves nothing but the files you
+choose, though Windows' own file dialogs remember recently used folders, as they do
+for every program.
+
+Share the result exactly as it is (email attachment, cloud link). Apps that re-save
+images, such as most social media and messaging apps, erase the message. Delete the
+original image afterwards so the two can never be compared.
+
+If the image has to pass through an app that re-saves it, hide the message in sturdy
+mode instead (`--sturdy`, or *Sturdy mode* in the window). It then survives being
+re-saved as a JPEG at quality 70 or more, even in another format or turned upright,
+but not being resized or cropped. Many apps also shrink large photos, so send the
+image to yourself through the app first and check that the message can still be read.
+Sturdy mode holds much less (about 8 KB in a 12-megapixel photo), changes the image
+more, and is easier for detection software to notice. It needs a photo straight from a
+camera or phone, or a PNG: not a JPEG that was already compressed strongly. Reading
+needs no option:
+
+```powershell
+stego embed photo.jpg -o out.jpg --sturdy          # works with --to as well
+stego extract resaved.jpg                         # the same as for any other image
+```
+
+## Development setup
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install -e ".[dev]"
+.venv\Scripts\python -m pytest
+```
+
+The `stego` command is then available as `.venv\Scripts\stego`, and the window as
+`.venv\Scripts\stego-gui`.
+
+To measure how much hiding changes an image, and how classic detectors react compared
+with cruder methods:
+
+```powershell
+.venv\Scripts\python tools\evaluate.py photo.jpg
+```
