@@ -71,6 +71,7 @@ GAP = 8  # between controls
 LABEL_GAP = 12  # between a control and its label
 CARD_GAP = 12  # between cards
 EDGE = 16  # from a surface's edge to what's on it
+SCROLL_WIDTH = 12  # a scroll bar, with room on both sides of its 4 epx thumb
 CONTROL_RADIUS, CARD_RADIUS = 4, 8
 
 # Status bar kinds, as WinUI's InfoBar has them: (background, icon color).
@@ -332,18 +333,19 @@ class Theme:
         style.layout("TextBox.TFrame", [("TextBox.field", {"sticky": "nsew"})])
         style.configure("TextBox.TFrame", background=self.field)
 
-        # A thin scroll bar inside the text box: a rounded thumb, no arrows.
-        field, thumb = self._field, blend(CONTROL_STRONG_FILL, self._field)
-        width = 12
-        trough = self._picture(width, 2 + _MIDDLE, field)
-        self._element("Scroll.trough", trough, [], border=1, sticky="ns", width=width)
-        length = 8 + _MIDDLE
-        bar = lambda color: self._picture(width, length, field, _box(4, 1, 8, length - 1, 2, color))  # noqa: E731
-        self._element("Scroll.thumb", bar(thumb), [("pressed", bar(blend(TEXT_PRIMARY, field))),
-                                                   ("active", bar(blend(TEXT_SECONDARY, field)))],
-                      border=(0, 4, 0, 4), sticky="nsew", width=width)
-        style.layout("Vertical.TScrollbar", [("Scroll.trough", {"sticky": "ns", "children": [
-            ("Scroll.thumb", {"expand": "1", "sticky": "nsew"})]})])
+        # Thin scroll bars, inside the text box and beside a page: a rounded thumb, no arrows.
+        width, length = SCROLL_WIDTH, 8 + _MIDDLE
+        for prefix, surface in (("", self._field), ("Page.", self._base)):
+            trough = self._picture(width, 2 + _MIDDLE, surface)
+            self._element(f"{prefix}Scroll.trough", trough, [], border=1, sticky="ns", width=width)
+            bar = lambda c, s=surface: self._picture(width, length, s, _box(4, 1, 8, length - 1, 2, c))  # noqa: E731
+            self._element(f"{prefix}Scroll.thumb", bar(blend(CONTROL_STRONG_FILL, surface)),
+                          [("pressed", bar(blend(TEXT_PRIMARY, surface))),
+                           ("active", bar(blend(TEXT_SECONDARY, surface)))],
+                          border=(0, 4, 0, 4), sticky="nsew", width=width)
+            thumb = (f"{prefix}Scroll.thumb", {"expand": "1", "sticky": "nsew"})
+            style.layout(f"{prefix}Vertical.TScrollbar",
+                         [(f"{prefix}Scroll.trough", {"sticky": "ns", "children": [thumb]})])
 
     def _style_choices(self) -> None:
         """Check boxes and option (radio) buttons: a 20 epx box or circle, 8 epx before the text."""

@@ -501,3 +501,74 @@ def test_hiding_checks_the_result_before_saving(app, cover, tmp_path, monkeypatc
     assert "now far outside the range of untouched photos" in status(page)
     assert str(page.status_bar.cget("style")) == "Caution.InfoBar.TFrame"
     assert (tmp_path / "crude.png").exists()  # reported, not refused
+
+
+def on_screen(root, top):
+    """Shows the test window with its top at ``top``, for a test of how it fits on the screen."""
+    root.geometry(f"+0+{top}")
+    root.deiconify()
+    for _ in range(10):  # let Windows place it and Tk lay it out
+        root.update()
+        time.sleep(0.02)
+
+
+def settle(root):
+    for _ in range(10):
+        root.update()
+        time.sleep(0.02)
+
+
+def in_view(page, widget):
+    top, bottom = page.canvas.winfo_rooty(), page.canvas.winfo_rooty() + page.canvas.winfo_height()
+    return top <= widget.winfo_rooty() and widget.winfo_rooty() + widget.winfo_height() <= bottom
+
+
+def test_a_long_report_scrolls_instead_of_growing_past_the_screen(app, root):
+    page = app.hide_page
+    work_top, work_bottom = gui._work_area(root)
+    try:
+        on_screen(root, max(work_top, work_bottom - 800))
+        assert not page.scrolls
+        page.set_status("A long report. " * 60, success=True)
+        settle(root)
+        assert root.winfo_rooty() + root.winfo_height() <= work_bottom  # it stopped at the bottom
+        assert page.scrolls and in_view(page, page.status_bar)  # and scrolled to the report
+
+        first = page.canvas.yview()[0]
+        page.field_labels[0].event_generate("<MouseWheel>", delta=120)  # up, over a card
+        settle(root)
+        assert page.canvas.yview()[0] < first and not page.see_status
+
+        page.canvas.yview_moveto(1)
+        settle(root)
+        entry = page.cards[0].grid_slaves(row=0, column=1)[0]
+        assert not in_view(page, entry)
+        entry.event_generate("<<TraverseIn>>")  # as Tab does
+        settle(root)
+        assert in_view(page, entry)
+
+        page.set_status("")
+        settle(root)
+        assert not page.scrolls  # it fits again
+    finally:
+        root.withdraw()
+
+
+def test_a_page_grows_only_as_far_as_the_screen_has_room(app, monkeypatch):
+    page = app.hide_page
+    page.frame.update_idletasks()
+    short = page.body.winfo_reqheight()
+    monkeypatch.setattr(app, "_room", lambda: short + 10)  # 10 px above the bottom of the screen
+    page.set_status("A long report. " * 60)
+    page.frame.update_idletasks()
+    app._fit()
+    assert int(page.canvas.cget("height")) == short + 10 < page.body.winfo_reqheight()
+
+    monkeypatch.setattr(app, "_room", lambda: short // 2)  # the window was moved down
+    app._fit()
+    assert int(page.canvas.cget("height")) == short + 10  # it isn't shrunk for that
+
+    page.set_status("")
+    page.frame.update_idletasks()
+    app._fit()
+    assert int(page.canvas.cget("height")) == short  # but fits its content again

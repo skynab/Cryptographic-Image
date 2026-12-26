@@ -732,6 +732,18 @@ elsewhere. Ground rules:
   - **Stays in `tools/`:** a detector trained on one set of photos raises false
     alarms on other cameras' photos, so `stego check` would mislead.
   - The BOSSbase images and the photos made from them were deleted afterwards.
+- [x] **Fix: the window ran past the bottom of the screen.** After hiding in sturdy
+  mode the report made the window 1,052 pixels tall, past the taskbar of a
+  1080-pixel screen, and the page was already taller than smaller screens. Each page
+  now sits on a canvas that scrolls: the window still grows to show everything, but
+  only as far as the bottom of the screen (above the taskbar, on the screen it is
+  on), and then the page scrolls, with a thin scroll bar in the right margin.
+  - A new report scrolls into view; the wheel scrolls the page (a message box under
+    the pointer scrolls itself first), and Tab brings the field it moves to into view.
+  - The window is never shrunk because it was moved; it shrinks again when the content
+    does. The smallest size the window can be made also leaves room on short screens.
+  - Checked in the real window: at the top of a 1080-pixel screen, placed low on it,
+    resized by hand and at 150% scaling. Two tests in `tests/test_gui.py`.
 
 ## Commands
 

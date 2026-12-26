@@ -49,6 +49,31 @@ def _icon(root: tk.Tk) -> tk.PhotoImage | None:
         return None
 
 
+def _work_area(root: tk.Tk) -> tuple[int, int]:
+    """The top and bottom of the part of the screen that windows may use (above the taskbar), on
+    the screen that holds ``root``."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class MonitorInfo(ctypes.Structure):
+                _fields_ = [("size", wintypes.DWORD), ("monitor", wintypes.RECT), ("work", wintypes.RECT),
+                            ("flags", wintypes.DWORD)]
+
+            user32 = ctypes.windll.user32
+            user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+            user32.MonitorFromWindow.restype = wintypes.HMONITOR
+            user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MonitorInfo)]
+            screen = user32.MonitorFromWindow(int(root.wm_frame(), 16), 2)  # MONITOR_DEFAULTTONEAREST
+            info = MonitorInfo(size=ctypes.sizeof(MonitorInfo))
+            if screen and user32.GetMonitorInfoW(screen, ctypes.byref(info)):
+                return info.work.top, info.work.bottom
+        except (AttributeError, OSError, ValueError, tk.TclError):
+            pass
+    return 0, root.winfo_screenheight()
+
+
 class App:
     def __init__(self, root: tk.Tk, *, params: KdfParams = DEFAULT_KDF):
         self.root = root
@@ -58,9 +83,12 @@ class App:
         self.theme = theme.apply(root)
         px = self.theme.px
         root.configure(background=self.theme.base)
-        root.minsize(px(640), px(600))
+        top, bottom = _work_area(root)
+        root.minsize(px(640), min(px(600), bottom - top - px(100)))  # leaving room for the title bar
         self.notebook = ttk.Notebook(root)
-        self.notebook.pack(fill="both", expand=True, padx=px(theme.EDGE), pady=(px(theme.GAP), px(theme.EDGE)))
+        # The pages' scroll bars sit in the window's margin at the right, which keeps its width.
+        right = px(theme.EDGE) - px(theme.SCROLL_WIDTH)
+        self.notebook.pack(fill="both", expand=True, padx=(px(theme.EDGE), right), pady=(px(theme.GAP), px(theme.EDGE)))
         self.hide_page = HidePage(self.notebook, self)
         self.read_page = ReadPage(self.notebook, self)
         self.keys_page = KeysPage(self.notebook, self)
@@ -71,6 +99,21 @@ class App:
         self.notebook.add(self.check_page.frame, text="Check an image")
         self._line_up_labels()
         root.protocol("WM_DELETE_WINDOW", self.close)
+
+        # Fitting the window to the pages. Every widget has the window in its bind tags, so these
+        # see each widget's events.
+        self._pending_fit: str | None = None
+        root.bind("<Configure>", self._layout_changed)
+        root.bind("<MouseWheel>", self._wheel)
+        root.bind("<Button-4>", self._wheel)  # the wheel, on X11
+        root.bind("<Button-5>", self._wheel)
+        root.bind("<<TraverseIn>>", self._traversed)  # moved to with the keyboard
+        root.bind("<ButtonPress>", self._interacted)
+        root.bind("<KeyPress>", self._interacted)
+        root.update_idletasks()
+        # The window's height besides a page: its margins and the tabs.
+        self._overhead = root.winfo_reqheight() - max(page.frame.winfo_reqheight() for page in self.pages)
+        self._fit()
 
     def _line_up_labels(self) -> None:
         """Gives the column of field labels the same width on every card and page, so the fields
@@ -95,6 +138,66 @@ class App:
                     page.set_status("Please wait until this has finished; then the window can close.")
             return
         self.root.destroy()
+
+    # --- Fitting the window to the pages ---
+
+    def _layout_changed(self, _event=None) -> None:
+        if self._pending_fit is None:
+            self._pending_fit = self.root.after_idle(self._fit)
+
+    def _fit(self) -> None:
+        self._pending_fit = None
+        if not self.notebook.winfo_exists():  # the window was taken apart (in tests)
+            return
+        room = self._room()
+        for page in self.pages:
+            page.refit(room)
+
+    def _room(self) -> int | None:
+        """How tall a page can be before the window reaches the bottom of the screen (above the
+        taskbar), from where the window is now; None while it isn't on the screen."""
+        root = self.root
+        if not root.winfo_viewable():
+            return None
+        _, bottom = _work_area(root)
+        border = max(0, root.winfo_rootx() - root.winfo_x())  # the window's frame: as at the sides, so below
+        return bottom - border - root.winfo_rooty() - self._overhead
+
+    def _page_under(self, widget) -> _Page | None:
+        """The page ``widget`` is on; for the tabs and margins, the page on show."""
+        name = str(widget)
+        for page in self.pages:
+            if name == str(page.frame) or name.startswith(f"{page.frame}."):
+                return page
+        if name in (str(self.root), str(self.notebook)):
+            chosen = self.notebook.select()
+            return next((page for page in self.pages if str(page.frame) == chosen), None)
+        return None
+
+    def _wheel(self, event: tk.Event) -> None:
+        widget = event.widget
+        if isinstance(widget, ttk.Scrollbar) or (isinstance(widget, tk.Text) and widget.yview() != (0.0, 1.0)):
+            return  # they scroll themselves
+        page = self._page_under(widget)
+        if page is None:
+            return
+        page.see_status = False
+        if event.num in (4, 5):
+            notches = -1 if event.num == 4 else 1
+        else:
+            notches = -event.delta / (1 if sys.platform == "darwin" else 120)
+        page.scroll_by(notches * self.theme.px(48))  # as far as Windows' own lists go per notch
+
+    def _traversed(self, event: tk.Event) -> None:
+        page = self._page_under(event.widget)
+        if page is not None:
+            page.see_status = False
+            page.see(event.widget)
+
+    def _interacted(self, event: tk.Event) -> None:
+        if event.num not in (4, 5):  # not the wheel, on X11
+            for page in self.pages:
+                page.see_status = False
 
 
 class _Note(ttk.Label):
@@ -121,9 +224,27 @@ class _Page:
     def __init__(self, notebook: ttk.Notebook, app: App):
         self.app = app
         self.theme = app.theme
-        self.frame = ttk.Frame(notebook, padding=(0, self.px(theme.CARD_GAP), 0, 0))
+        # The page's tab holds its content on a canvas, which scrolls when the content is taller
+        # than the window has room for. The scroll bar's column is kept either way, so the
+        # content's width (and so its height) doesn't change when the bar comes and goes.
+        self.frame = ttk.Frame(notebook)
         self.frame.columnconfigure(0, weight=1)
-        self.area: ttk.Frame = self.frame  # where widgets go: the page itself, or one of its cards
+        self.frame.columnconfigure(1, minsize=self.px(theme.SCROLL_WIDTH))
+        self.frame.rowconfigure(0, weight=1)
+        self.canvas = tk.Canvas(self.frame, width=1, height=1, background=self.theme.base, borderwidth=0,
+                                highlightthickness=0)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        self.scroll = ttk.Scrollbar(self.frame, orient="vertical", style="Page.Vertical.TScrollbar",
+                                    command=self.canvas.yview)
+        self.scroll.grid(row=0, column=1, sticky="ns")
+        self.scroll.grid_remove()  # shown only while the content doesn't fit
+        self.canvas.configure(yscrollcommand=self.scroll.set)
+        self.body = ttk.Frame(self.canvas, padding=(0, self.px(theme.CARD_GAP), 0, 0))
+        self.body.columnconfigure(0, weight=1)
+        self._window = self.canvas.create_window(0, 0, window=self.body, anchor="nw")
+        self._fitted = (0, 0)  # the content's width and height on the canvas
+        self.see_status = False  # True from a new status until the person scrolls, clicks or types
+        self.area: ttk.Frame = self.body  # where widgets go: the page itself, or one of its cards
         self.busy = False
         self.cards: list[ttk.Frame] = []
         self.field_labels: list[ttk.Label] = []  # lined up across cards and pages
@@ -147,21 +268,21 @@ class _Page:
         """Puts the widgets placed inside the ``with`` block on a card of their own; with
         ``grow``, the card takes the page's spare height."""
         row = self._next_row()
-        card = ttk.Frame(self.frame, style="Card.TFrame", padding=self.px(theme.EDGE))
+        card = ttk.Frame(self.body, style="Card.TFrame", padding=self.px(theme.EDGE))
         card.grid(row=row, column=0, sticky="nsew", pady=(0, self.px(theme.CARD_GAP)))
         card.columnconfigure(1, weight=1)
         if grow:
-            self.frame.rowconfigure(row, weight=1)
+            self.body.rowconfigure(row, weight=1)
         card.bind("<Configure>", lambda event: self._rewrap(card, event.width))
         self.cards.append(card)
         self.area = card
         try:
             yield card
         finally:
-            self.area = self.frame
+            self.area = self.body
 
     def _place(self, widget: tk.Widget, **grid) -> tk.Widget:
-        if "pady" not in grid and self.area is not self.frame and grid["row"] > 0:
+        if "pady" not in grid and self.area is not self.body and grid["row"] > 0:
             grid["pady"] = (self.px(theme.GAP), 0)  # the space between controls
         widget.grid(**grid)
         if self._collecting is not None:
@@ -295,7 +416,7 @@ class _Page:
         """A button on a row of its own, at the right: on a card, or below the cards for what the
         page is for (``accent``, in the accent color)."""
         button = self._button(text, command, accent=accent)
-        if self.area is self.frame:
+        if self.area is self.body:
             self._place(button, row=self._next_row(), column=0, sticky="e", pady=(0, self.px(theme.CARD_GAP)))
         else:
             self._place(button, row=self._next_row(), column=1, columnspan=2, sticky="e")
@@ -305,10 +426,10 @@ class _Page:
         """A progress bar, shown while working, and the status bar: a tinted box with an icon, as
         Windows' info bars are, shown while there is something to say."""
         px = self.px
-        self.progress = ttk.Progressbar(self.frame, mode="indeterminate")
+        self.progress = ttk.Progressbar(self.body, mode="indeterminate")
         self.progress.grid(row=self._next_row(), column=0, sticky="ew", pady=(0, px(theme.CARD_GAP)))
         self.progress.grid_remove()  # shown only while working
-        self.status_bar = ttk.Frame(self.frame, style="Info.InfoBar.TFrame", padding=(px(theme.EDGE), px(12)))
+        self.status_bar = ttk.Frame(self.body, style="Info.InfoBar.TFrame", padding=(px(theme.EDGE), px(12)))
         self.status_bar.grid(row=self._next_row(), column=0, sticky="ew")
         self.status_bar.columnconfigure(1, weight=1)
         self.status_icon = ttk.Label(self.status_bar, style="Info.InfoBar.TLabel", image=self.theme.icons["Info"])
@@ -335,19 +456,76 @@ class _Page:
             else:
                 widget.grid_remove()
 
+    # --- Fitting the window ---
+
+    def refit(self, room: int | None) -> None:
+        """Sizes the page to its content. The page asks for the content's height, so the window
+        grows to show it all, but not by itself past ``room`` (where the window would reach the
+        bottom of the screen; None for no limit). What doesn't fit scrolls."""
+        width, wanted = self.body.winfo_reqwidth(), self.body.winfo_reqheight()
+        asked = int(self.canvas.cget("height"))
+        if wanted > asked and room is not None:
+            wanted_now = max(asked, min(wanted, room))  # never shrunk because of where the window is
+        else:
+            wanted_now = wanted
+        if (int(self.canvas.cget("width")), asked) != (width, wanted_now):
+            self.canvas.configure(width=width, height=wanted_now)
+        if self.canvas.winfo_ismapped():
+            view_width, view_height = self.canvas.winfo_width(), self.canvas.winfo_height()
+        else:  # another tab, or a hidden window: as asked
+            view_width, view_height = width, wanted_now
+        fitted = (view_width, max(view_height, wanted))  # spare height goes to the content, as before
+        if fitted != self._fitted:
+            self._fitted = fitted
+            self.canvas.itemconfigure(self._window, width=fitted[0], height=fitted[1])
+            self.canvas.configure(scrollregion=(0, 0, *fitted))
+        if fitted[1] > view_height:
+            self.scroll.grid()
+        else:
+            self.scroll.grid_remove()
+            self.canvas.yview_moveto(0)
+        if self.see_status:
+            self.see(self.status_bar)
+
+    @property
+    def scrolls(self) -> bool:
+        """Whether the content is taller than the page has room for."""
+        return self.scroll.winfo_ismapped()
+
+    def scroll_by(self, pixels: float) -> None:
+        if self.scrolls:
+            self.canvas.yview_moveto((self.canvas.canvasy(0) + pixels) / self._fitted[1])
+
+    def see(self, widget: tk.Widget) -> None:
+        """Scrolls the page so that ``widget`` is in view: all of it if it fits, else its top."""
+        if not (self.scrolls and widget.winfo_ismapped()):
+            return
+        top = widget.winfo_rooty() - self.body.winfo_rooty()
+        bottom = top + widget.winfo_height()
+        first, height = self.canvas.canvasy(0), self.canvas.winfo_height()
+        if top < first or bottom - top > height:
+            self.canvas.yview_moveto(top / self._fitted[1])
+        elif bottom > first + height:
+            self.canvas.yview_moveto((bottom - height) / self._fitted[1])
+
     # --- Running ---
 
-    def set_status(self, text: str, *, error: bool = False, success: bool = False, caution: bool = False) -> None:
+    def set_status(
+        self, text: str, *, error: bool = False, success: bool = False, caution: bool = False, see: bool = True
+    ) -> None:
         """Shows ``text`` under the page: as a problem (``error``), as done (``success``), as a
-        warning (``caution``), or as news. No text hides the status bar."""
+        warning (``caution``), or as news. No text hides the status bar. With ``see``, the page
+        scrolls to show it, if it has to."""
         kind = "Critical" if error else "Success" if success else "Caution" if caution else "Info"
         self.status_bar.configure(style=f"{kind}.InfoBar.TFrame")
         self.status_icon.configure(style=f"{kind}.InfoBar.TLabel", image=self.theme.icons[kind])
         self.status.configure(text=text, style=f"{kind}.InfoBar.TLabel")
         if text:
             self.status_bar.grid()
+            self.see_status = self.see_status or see  # until the window has made room for it
         else:
             self.status_bar.grid_remove()
+            self.see_status = False
 
     def _in_background(self, work, done, message: str, *, measured: bool = False) -> None:
         """Run ``work()`` on another thread, then ``done(result)`` back on the window's thread.
@@ -408,7 +586,7 @@ class _Page:
         if not shown or percent != shown[0]:
             shown[:] = [percent]
             self.progress.configure(value=percent)
-            self.set_status(f"{message} {percent}%")
+            self.set_status(f"{message} {percent}%", see=False)
 
 
 @dataclass(frozen=True)
@@ -819,7 +997,7 @@ class KeysPage(_Page):
             self._place(self.copy_button, row=row, column=2)
             self.show_button = self._action_row("Show the public key of a key file…", self.show_public)
         self._status_rows()
-        self.frame.rowconfigure(self._next_row(), weight=1)  # spare height goes below it all
+        self.body.rowconfigure(self._next_row(), weight=1)  # spare height goes below it all
         self._public_changed()
 
     def make_keys(self) -> None:

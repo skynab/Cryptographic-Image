@@ -61,7 +61,10 @@ How it works, so you can extend it for a change you're checking:
   `check_button`, `results`: the frame holding each test's labels, `findings`), each page's
   `status` label (inside `status_bar`, hidden while empty; its style says `Info`, `Success`,
   `Caution` or `Critical`),
-  each page's `cards`, and `app.notebook.select(page.frame)` to switch tabs.
+  each page's `cards`, and `app.notebook.select(page.frame)` to switch tabs. A page's widgets
+  are on `page.body`, on a canvas (`page.canvas`) that scrolls when the page is taller than
+  the screen has room for: `page.scrolls` says whether it does, `page.see(widget)` scrolls to
+  a widget. A picture shows only the part in view.
 - The look (colors, fonts, spacing, the pictures behind controls) is `src/stego/theme.py`;
   `app.theme` holds it. If a control draws only its corners, or the window takes seconds to
   draw, look at the picture sizes there: ttk stretches a picture by repeating its middle.
