@@ -102,6 +102,11 @@ class JpegCarrier:
         return self._jpeg.height, self._jpeg.width
 
     @property
+    def data(self) -> bytes:
+        """The file as it was opened (as shrunk, if ``open_carrier`` shrank it)."""
+        return self._original
+
+    @property
     def usable_count(self) -> int:
         """The number of non-zero AC values, the usual measure of how much a JPEG can hide."""
         return self._usable_count

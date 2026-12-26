@@ -24,6 +24,7 @@ import numpy as np
 import stego
 from PIL import Image
 from stego import gui
+from stego.carriers import open_carrier
 from stego.crypto import DEFAULT_KDF, KdfParams
 
 TESTS = Path(stego.__file__).resolve().parents[2] / "tests"
@@ -195,7 +196,8 @@ def main() -> int:
     wait(app)
     capture(root, out / "6-check.png")
     shown = len(check.findings)
-    step("result checked", shown == 2 and status(check).startswith("No test found"), f"{shown} / {status(check)}")
+    expected = len(gui.detect.tests_for(open_carrier(result)))
+    step("result checked", shown == expected and status(check).startswith("No test found"), f"{shown} / {status(check)}")
     crude = out / "crude.png"
     pixels = np.array(natural_like(size=(640, 480), seed=3))
     pixels = (pixels & 0xFE) | np.random.default_rng(0).integers(0, 2, pixels.shape).astype(np.uint8)

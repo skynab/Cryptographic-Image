@@ -446,7 +446,8 @@ def test_check_an_image(app, tmp_path, monkeypatch):
     shown = labels(page.results)
     assert shown[0] == "Calibration" and shown[1] == "Looks for stored JPEG values changed by one."
     assert shown[2].endswith("untouched photos -4% to +4%. Normal.")
-    assert "Chi-square attack" in shown
+    assert "Chi-square attack" in shown and "Band alignment" in shown
+    assert gui.notes.FILE_NOTES in shown and "Its metadata names no camera." in shown
     assert status(page) == "No test found anything outside the range of untouched photos."
     assert str(page.status_bar.cget("style")) == "Info.InfoBar.TFrame"  # news, not "all clear"
 

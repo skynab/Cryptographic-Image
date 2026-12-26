@@ -50,6 +50,7 @@ def verdicts(path):
 
 SPA, RS, CHI_PIXELS = detect.SAMPLE_PAIRS, detect.RS_ANALYSIS, detect.CHI_SQUARE_PIXELS
 CALIBRATION, CHI_JPEG = detect.CALIBRATION, detect.CHI_SQUARE_COEFFICIENTS
+BAND_PNG, BAND_JPEG = detect.BAND_ALIGNMENT_PIXELS, detect.BAND_ALIGNMENT_COEFFICIENTS
 
 
 def overwrite_lowest_bits(pixels, share, rng):
@@ -196,8 +197,8 @@ def test_check_says_how_far_along_it_is(covers):
 
 
 def test_each_image_gets_the_tests_for_its_format(covers):
-    assert list(findings(covers["PNG"])) == [SPA, RS, CHI_PIXELS]
-    assert list(findings(covers["JPEG"])) == [CALIBRATION, CHI_JPEG]
+    assert list(findings(covers["PNG"])) == [SPA, RS, CHI_PIXELS, BAND_PNG]
+    assert list(findings(covers["JPEG"])) == [CALIBRATION, CHI_JPEG, BAND_JPEG]
 
 
 @pytest.mark.parametrize("quality", [90, 75])
@@ -207,9 +208,11 @@ def test_untouched_images_are_normal(quality, tmp_path):
         png, jpg = tmp_path / f"{seed}.png", tmp_path / f"{seed}.jpg"
         picture.save(png)
         picture.save(jpg, quality=quality)
-        expected = {SPA: Verdict.NORMAL, RS: Verdict.NORMAL, CHI_PIXELS: Verdict.CANT_JUDGE}
+        expected = {SPA: Verdict.NORMAL, RS: Verdict.NORMAL, CHI_PIXELS: Verdict.CANT_JUDGE, BAND_PNG: Verdict.NORMAL}
         assert verdicts(png) == expected, seed
-        assert verdicts(jpg) == {CALIBRATION: Verdict.NORMAL, CHI_JPEG: Verdict.NORMAL}, seed
+        # Sturdy mode can't be used on a JPEG at quality 75, nor can the test for it judge one.
+        band = Verdict.NORMAL if quality > 80 else Verdict.CANT_JUDGE
+        assert verdicts(jpg) == {CALIBRATION: Verdict.NORMAL, CHI_JPEG: Verdict.NORMAL, BAND_JPEG: band}, seed
 
 
 def test_images_that_throw_a_test_off_are_not_judged(tmp_path):
@@ -360,3 +363,82 @@ def test_a_change_is_notable_when_the_verdict_changes():
     assert not detect.Change(near, detect.Finding(CALIBRATION, 0.03)).notable
     resaved = detect.Finding(CALIBRATION, None, "looks re-saved")
     assert detect.Change(near, resaved).notable and detect.Change(near, resaved).shift is None
+
+
+# --- Band alignment: a test that knows this tool's sturdy mode -------------------------------
+
+
+@pytest.mark.parametrize("kind", ["PNG", "JPEG"])
+def test_band_alignment_tells_sturdy_mode(kind, covers, tmp_path, fast_kdf):
+    cover = covers[kind]
+    test = BAND_PNG if kind == "PNG" else BAND_JPEG
+    assert findings(cover)[test].verdict is Verdict.NORMAL
+    rng = np.random.default_rng(0)
+    out = tmp_path / f"out{cover.suffix}"
+    carrier = open_carrier(cover)
+    core.hide(carrier, rng.bytes(core.safe_capacity(carrier)), PASSPHRASE, params=fast_kdf)
+    carrier.save(out)
+    assert findings(out)[test].verdict is Verdict.NORMAL  # normal mode leaves no such mark
+    carrier = open_carrier(cover)
+    core.hide(carrier, rng.bytes(core.safe_capacity(carrier, sturdy=True)), PASSPHRASE, params=fast_kdf, sturdy=True)
+    carrier.save(out)
+    assert findings(out)[test].verdict is Verdict.STRONG
+
+
+def test_band_alignment_doesnt_judge_pictures_on_steps_of_their_own(tmp_path):
+    picture = camera_like(size=(640, 480), seed=5)
+    picture.save(tmp_path / "q75.jpg", quality=75)
+    assert findings(tmp_path / "q75.jpg")[BAND_JPEG].reason == detect.COARSE
+    with Image.open(tmp_path / "q75.jpg") as image:
+        image.save(tmp_path / "resaved.jpg", quality=90)
+        image.save(tmp_path / "decoded.png")
+    assert findings(tmp_path / "resaved.jpg")[BAND_JPEG].reason == detect.RESAVED
+    assert findings(tmp_path / "decoded.png")[BAND_PNG].reason == detect.DECODED
+
+
+# --- Notes on the file -------------------------------------------------------------------------
+
+
+def test_file_notes_on_a_jpeg(tmp_path):
+    picture = camera_like(size=(320, 240), seed=1)
+    picture.save(tmp_path / "plain.jpg", quality=85)
+    notes = detect.file_notes(open_carrier(tmp_path / "plain.jpg"))
+    assert "Its compression tables are libjpeg's standard ones at quality 85" in notes[0]
+    assert "Its metadata names no camera." in notes
+
+    exif = Image.Exif()
+    exif[271], exif[272], exif[305] = "Canon", "Canon EOS R5", "Firmware 1.0"
+    picture.save(tmp_path / "camera.jpg", quality=85, exif=exif)
+    data = (tmp_path / "camera.jpg").read_bytes()
+    (tmp_path / "camera.jpg").write_bytes(data + b"appended")
+    notes = detect.file_notes(open_carrier(tmp_path / "camera.jpg"))
+    assert "Its metadata names a camera: Canon EOS R5." in notes
+    assert "Its metadata gives the software that last saved it as \u201cFirmware 1.0\u201d." in notes
+    assert "8 bytes follow the end of the picture, where some hiding tools put their data." in notes
+
+
+def test_jpeg_tables_of_its_own_are_told_apart():
+    own = [detect._STANDARD_LUMA + 1, detect._STANDARD_CHROMA]
+    assert detect.standard_quality(own) is None
+    assert detect.standard_quality([detect._libjpeg_table(detect._STANDARD_LUMA, 92)]) == 92
+
+
+def test_file_notes_tell_pngs_compressed_as_pillow_does(covers, tmp_path, fast_kdf):
+    pillow = "compressed exactly as Pillow"
+    assert any(pillow in note for note in detect.file_notes(open_carrier(covers["PNG"])))
+    picture = camera_like(size=(640, 480), seed=5)
+    picture.save(tmp_path / "other.png", compress_level=9)
+    assert not any(pillow in note for note in detect.file_notes(open_carrier(tmp_path / "other.png")))
+    carrier = open_carrier(tmp_path / "other.png")  # this tool's result, whatever the original's encoder
+    core.hide(carrier, b"hello", PASSPHRASE, params=fast_kdf)
+    carrier.save(tmp_path / "result.png")
+    assert any(pillow in note for note in detect.file_notes(open_carrier(tmp_path / "result.png")))
+
+    from PIL.PngImagePlugin import PngInfo
+
+    info = PngInfo()
+    info.add_text("Software", "Snipping Tool")
+    picture.save(tmp_path / "shot.png", pnginfo=info, compress_level=1)
+    assert detect.file_notes(open_carrier(tmp_path / "shot.png")) == [
+        "Its metadata gives the software that made it as \u201cSnipping Tool\u201d."
+    ]

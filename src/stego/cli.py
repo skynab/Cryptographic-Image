@@ -273,6 +273,7 @@ def _check(args: argparse.Namespace) -> int:
         try:
             carrier = open_carrier(image)
             findings = detect.check(carrier, progress)
+            file_notes = detect.file_notes(carrier)
         except (StegoError, OSError) as error:  # report it, and go on with the other images
             progress.clear()
             print(f"stego: {notes.describe(error)}", file=sys.stderr)
@@ -286,6 +287,10 @@ def _check(args: argparse.Namespace) -> int:
         for finding in findings:
             print(f"  {notes.finding_line(finding)}")
         print(f"  {notes.check_summary(findings)}")
+        if file_notes:
+            print(f"  {notes.FILE_NOTES}")
+            for note in file_notes:
+                print(f"    {note}")
     if reported:
         print()
         print(notes.CHECK_NOTE)

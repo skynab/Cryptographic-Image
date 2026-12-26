@@ -80,6 +80,11 @@ class PngCarrier:
         return self._grid.shape[0], self._grid.shape[1]
 
     @property
+    def data(self) -> bytes:
+        """The file as it was opened (as shrunk, if ``open_carrier`` shrank it)."""
+        return self._original
+
+    @property
     def usable_count(self) -> int:
         return len(self._visible_pixels) * self._colors
 

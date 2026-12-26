@@ -631,20 +631,55 @@ elsewhere. Ground rules:
     sturdy mode with both of its notes showing, the page wants about 940 pixels with
     a short file path (920 before), which fits a 1080-pixel screen with the window
     near the top. The page was already taller than smaller screens.
-- [ ] **9e. Tests that know how this tool works.** The person checking may know the
-  method, only not the passphrase.
-  - **Sturdy mode's band alignment without the original.** Today's test needs the
-    original's count. Measuring the picture shifted by 4 pixels puts sturdy mode's
-    changes off the 8x8 grid and gives the image's own expected count; the excess
-    over it is the score. To check: untouched real photos score near zero. Sturdy
-    mode at its limit is expected to be flagged, as step 8d says it is noticeable.
-  - **File structure**, which forensic tools look at besides the values: data
-    after the image's end (other than camera previews), a header layout unlike any
-    camera's, a progressive photo now baseline, a camera's name in the metadata
-    with standard encoder tables, a PNG whose compression differs from its
-    encoder's, or a `--fit` result (quality-95 standard tables, no camera
-    details). Shown as notes, not verdicts: ordinary re-saved photos have most of
-    these too.
+- [x] **9e. Tests that know how this tool works.** The person checking may know the
+  method, only not the passphrase. Done in `src/stego/detect.py`, shown by `stego
+  check`, the window's *Check an image* page and the check before saving:
+  - **Band alignment, without the original** (PNG and JPEG). Sturdy mode leaves 9
+    coarse brightness values of each block within 1/16 of a band of a band's middle,
+    and moves a value only as far as that zone's edge (a first try, which counted
+    values at the exact middles, gave sturdy results strongly negative scores). So the
+    test counts the values in the zone (widened by half the file's own step in a
+    JPEG, where it counts stored values, and by half a level in a PNG, for rounding)
+    against those just outside it, up to a quarter of a band, and reports the excess
+    in standard deviations. The planned reference, the picture shifted by 4 pixels,
+    isn't needed: the values just outside the zone are a fairer one, also in JPEGs.
+  - **Where it can't judge:** a JPEG whose own steps are coarser than sturdy mode
+    allows (a third of a band: all re-saves at quality 75 and 60, and 4 photos as
+    taken, which websites had compressed again); a JPEG re-saved after earlier
+    compression, told by dips in the next coarsest values, which sturdy mode never
+    changes (10 more); and a PNG decoded from a JPEG, whose values sit on that JPEG's
+    steps (told the same way; 10 of the 20 untouched PNGs). Without these, untouched
+    photos scored up to +148.
+  - **Measured** on the same photo variants as 9a, plus this tool's results.
+    Untouched photos it could judge: −40 to +1.5 (36 JPEGs) and −5.8 to +1.7 (10
+    PNGs), so the normal range goes up to +3 and "strong" starts at +6. Normal mode
+    never moved it. Sturdy mode: in photos shrunk and saved again (as `--fit` makes
+    them), 200 bytes scored +7.1 to +19 (all 10 strong) and the limit +58 to +99; in
+    PNGs at 1600 pixels, +9.5 to +21 and +62 to +109 (8 judged); in JPEGs as taken,
+    the limit +59 to +248 (all 6), but 200 bytes only −33 to +12 (1 strong, 1
+    unusual), as these photos' own values score low to begin with.
+  - It is also part of the check before saving (9d), which now reports sturdy mode
+    in every image it can judge ("Band alignment moved from −15.3 to +27.7, now far
+    outside the range of untouched photos"). It takes 0.03 s for a 12 MP JPEG and
+    0.75 s for a 12 MP PNG.
+  - **Notes on the file** (`detect.file_notes`), facts rather than verdicts, listed
+    after the tests: for a JPEG, whether its tables are libjpeg's standard ones and
+    at which quality, the camera and the software its metadata names, and data after
+    the picture (another image listed in an MPF index, as cameras' previews are, or
+    bytes that aren't, where some hiding tools put theirs); for a PNG, the software
+    its metadata names and whether its picture data is compressed exactly as Pillow
+    compresses it, as this tool's PNG results are. Pillow's compression is told by
+    compressing about 1.5 MB of the top of the picture again and comparing the first
+    quarter of the stream: every Pillow-made PNG here was recognised (21), and none
+    saved with other settings. Up to 0.6 s for a 12 MP PNG.
+  - **Not done as planned:** "a camera's name with standard encoder tables" as a
+    sign of re-saving. 7 of the 10 photos use libjpeg's standard tables, among them
+    a Pixel 3's straight from the phone and two Fujifilm cameras', so the note only
+    states the tables. A header layout unlike any camera's would need a collection of
+    cameras' layouts, and a progressive photo saved as baseline can't be told from
+    the file alone.
+  - **Window height:** a sturdy result's report is now a sentence longer; with a
+    short file path the page wants about 960 pixels in sturdy mode.
 - [ ] **9f. A modern detector, as a developer tool.** Step 8a's cost functions were
   designed against machine-learning detectors, which this project couldn't run.
   This step runs one:

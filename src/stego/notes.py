@@ -40,6 +40,7 @@ SHORT_PASSPHRASE_NOTE = (
 )
 COMPRESSION_NOTE = "Text usually compresses, so somewhat longer text often fits too."
 CHECK_INTRO = "Run well-known tests for hidden data on an image."
+FILE_NOTES = "About the file (facts forensic software reports; ordinary photos have them too):"
 CHECK_NOTE = (
     "Each test looks for one kind of hiding and compares the image with untouched photos. A normal "
     "score doesn't prove that nothing is hidden: most of these tests are built to catch cruder "
@@ -108,11 +109,15 @@ def describe(error: Exception) -> str:
 
 
 def score_text(test: Test, score: float) -> str:
-    return f"{100 * score:+.1f}%" if test.percent else f"{score:.2f}"
+    if test.unit == "percent":
+        return f"{100 * score:+.1f}%"
+    return f"{score:+.1f}" if test.unit == "z" else f"{score:.2f}"
 
 
 def _end_text(test: Test, value: float) -> str:
-    return f"{round(100 * value, 2):+g}%" if test.percent else f"{value:g}"
+    if test.unit == "percent":
+        return f"{round(100 * value, 2):+g}%"
+    return f"{value:+g}" if test.unit == "z" else f"{value:g}"
 
 
 def untouched_text(test: Test) -> str:
@@ -182,7 +187,9 @@ def check_found_something(findings: list[Finding]) -> bool:
 
 
 def _move_text(test: Test, shift: float) -> str:
-    return f"{100 * shift:+.1f} points" if test.percent else f"{shift:+.2f}"
+    if test.unit == "percent":
+        return f"{100 * shift:+.1f} points"
+    return f"{shift:+.1f}" if test.unit == "z" else f"{shift:+.2f}"
 
 
 _WHERE = {

@@ -37,6 +37,15 @@ The tests:
   are spread too smoothly for the test to tell, as in the top 1% of resized photos, which scored up
   to 0.93 with nothing hidden.
 
+- PNG and JPEG, band alignment: a test that knows this tool. Sturdy mode moves 9 coarse brightness
+  values of each 8x8 block to within 1/16 of a band of a band's middle (``stego.sturdy``), so it
+  counts the values within that zone of a middle, against those just outside it, which an untouched
+  picture has about as many of, and gives the excess in standard deviations (z). In a JPEG it
+  counts the stored values, in units of the file's own steps. It can't judge a JPEG whose steps are
+  coarser than sturdy mode allows, nor one re-saved after earlier compression (tested with the next
+  coarsest values, which sturdy mode never changes), nor a PNG decoded from a JPEG: their values
+  sit on steps of their own.
+
 Two scores are for comparing an image with its original only, since on a single photo they say
 nothing:
 - ``hcf`` (calibrated histogram characteristic function, after Ker, 2005): untouched photos score
@@ -48,6 +57,7 @@ nothing:
 from __future__ import annotations
 
 import enum
+import io
 import math
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -55,8 +65,9 @@ from dataclasses import dataclass
 from typing import TypeVar
 
 import numpy as np
+from PIL import Image
 
-from stego import dct
+from stego import dct, sturdy
 from stego.progress import Report, nothing, part
 
 # --- Scores ----------------------------------------------------------------------------------
@@ -243,6 +254,100 @@ def ale(pixels: np.ndarray) -> float:
     return float(np.mean(ratios)) if ratios else float("nan")
 
 
+_ZONE = sturdy._TOLERANCE  # sturdy mode leaves values within this share of a band of its middle
+_RING = 1 / 4  # values from the zone's edge to this share of a band away are the comparison
+_UNCHANGED = [(0, 4), (1, 3), (2, 2), (3, 1), (4, 0)]  # the next coarsest values: sturdy mode leaves them
+_MIN_ZONE = 1_000  # fewer values near band middles than this give too rough a score
+
+
+def _zone_excess(inside: float, outside: float, ratio: float) -> tuple[float, float]:
+    """The excess of values in the zone over what the values just outside it predict, and its
+    variance (counting noise)."""
+    return inside - outside * ratio, inside + outside * ratio**2
+
+
+def band_alignment_coefficients(carrier) -> float:
+    """Sturdy mode's mark in a JPEG carrier's stored brightness values, as a z score (see the
+    module's description). The zone around each band's middle is widened by half the file's step,
+    since a stored value is the multiple of its step nearest to where sturdy mode aimed. NaN if too
+    few values lie near band middles."""
+    luma, steps = carrier.luma_coefficients(), carrier.luma_steps()
+    excess = variance = inside_total = 0.0
+    for (i, j), band in zip(sturdy.FREQUENCIES, sturdy.BANDS):
+        step = steps[i, j]
+        values = luma[..., i, j].ravel().astype(np.int64)
+        top = int(np.abs(values).max()) + 1
+        counts = np.bincount(values + top, minlength=2 * top + 1).astype(np.float64)
+        sizes = np.arange(-top, top + 1) * step  # what each stored value stands for
+        near, far = _ZONE * band + step / 2, _RING * band + step / 2
+        for middle in np.arange(1, int(top * step / band) + 1) * band:
+            for centre in (-middle, middle):
+                distance = np.abs(sizes - centre)
+                zone, ring = distance <= near, (distance > near) & (distance <= far)
+                if zone.any() and ring.any():
+                    found = counts[zone].sum()
+                    add = _zone_excess(found, counts[ring].sum(), zone.sum() / ring.sum())
+                    excess, variance, inside_total = excess + add[0], variance + add[1], inside_total + found
+    return excess / math.sqrt(variance) if inside_total >= _MIN_ZONE else float("nan")
+
+
+def _decoded_luma_values(pixels: np.ndarray, frequencies) -> np.ndarray:
+    """The brightness of decoded pixels, cut into the 8x8 grid, at the given DCT frequencies:
+    (blocks, frequencies), as sturdy mode measures them."""
+    luma = dct.luma_of(pixels, color=pixels.ndim == 3)
+    rows, columns = luma.shape[0] // 8, luma.shape[1] // 8
+    size = 1 + max(max(i, j) for i, j in frequencies)
+    matrix = dct.MATRIX[:size].astype(np.float32)
+    parts = []
+    for start in range(0, rows, _STRIP):
+        stop = min(rows, start + _STRIP)
+        strip = luma[start * 8 : stop * 8, : columns * 8] - 128
+        tiles = strip.reshape(stop - start, 8, columns, 8).swapaxes(1, 2)
+        low = matrix @ tiles @ matrix.T
+        parts.append(np.stack([low[..., i, j] for i, j in frequencies], axis=-1).reshape(-1, len(frequencies)))
+    return np.concatenate(parts) if parts else np.zeros((0, len(frequencies)), dtype=np.float32)
+
+
+_ROUNDING = 0.5  # how far rounding the colors can move a decoded value, roughly
+
+
+def band_alignment_pixels(pixels: np.ndarray) -> float:
+    """Sturdy mode's mark in decoded pixels (a PNG), as a z score (see the module's description).
+    The zone is widened by about what rounding the colors moves a value. NaN if too few values lie
+    near band middles."""
+    values = _decoded_luma_values(pixels, sturdy.FREQUENCIES)
+    excess = variance = inside_total = 0.0
+    for f, band in enumerate(sturdy.BANDS):
+        v = values[:, f].astype(np.float64)
+        numbers = np.rint(v / band)
+        distance = np.abs(v - numbers * band)[numbers != 0]  # band 0 is where smooth areas sit
+        near, far = _ZONE * band + _ROUNDING, _RING * band + _ROUNDING
+        found = float(np.count_nonzero(distance <= near))
+        around = float(np.count_nonzero((distance > near) & (distance <= far)))
+        add = _zone_excess(found, around, near / (far - near))
+        excess, variance, inside_total = excess + add[0], variance + add[1], inside_total + found
+    return excess / math.sqrt(variance) if inside_total >= _MIN_ZONE else float("nan")
+
+
+def _unchanged_dip_coefficients(carrier) -> float:
+    """``recompression_dip`` of the values sturdy mode never changes: a JPEG re-saved after earlier
+    compression has deep dips there too, one only sturdy mode changed hasn't."""
+    luma = carrier.luma_coefficients()
+    return max(
+        _deepest_dip(np.bincount(np.abs(luma[..., i, j]).ravel(), minlength=12)[:12].astype(float))
+        for i, j in _UNCHANGED
+    )
+
+
+def _unchanged_dip_pixels(pixels: np.ndarray) -> float:
+    """The same for decoded pixels, rounded: a PNG decoded from a JPEG has its values on the old
+    JPEG's steps, with dips between them."""
+    values = np.abs(np.rint(_decoded_luma_values(pixels, _UNCHANGED))).astype(np.int64)
+    return max(
+        _deepest_dip(np.bincount(values[:, f], minlength=12)[:12].astype(float)) for f in range(len(_UNCHANGED))
+    )
+
+
 def _hcf_com(values: np.ndarray) -> float:
     spectrum = np.abs(np.fft.fft(np.bincount(values.ravel(), minlength=256)))[1:129]
     return float((np.arange(1, 129) * spectrum).sum() / spectrum.sum())
@@ -381,7 +486,8 @@ class Test:
     # Why the test can't judge an image, if it can't tell beforehand.
     unsuitable: Callable[[object], str | None] = lambda carrier: None
     no_score: str = "This test can't judge this image."  # why, when ``measure`` gives no score
-    percent: bool = True  # the score is a share, shown in percent (else a number from 0 to 1)
+    # How the score is shown: "percent" (a share), "number" (from 0 to 1) or "z" (standard deviations).
+    unit: str = "percent"
     cost: float = 1.0  # about how long it takes, relative to the others (for the progress bar)
     notable: float = 0.02  # a change of the score this large or larger is worth reporting
 
@@ -419,12 +525,24 @@ RESAVED = (
     "than their neighbors), which throws this test off."
 )
 SMOOTH = "The values are spread too smoothly for this test to tell pairs of them apart."
+COARSE = (
+    "This JPEG's own steps are too coarse for this test (and for sturdy mode, which can't be used "
+    "on it as it is)."
+)
+DECODED = (
+    "This PNG looks like a decoded JPEG (its values sit on the old JPEG's steps), which throws this "
+    "test off."
+)
+NEAR_MIDDLES = "Too few values lie near the middles of sturdy mode's bands to tell."
 BRIEF = {
     FEW: "too little of it is left once pure black and white are left out",
     SMALL: "it is too small",
     COMBED: "some of its color values are missing, as after stretching its contrast",
     RESAVED: "it looks re-saved after earlier compression",
     SMOOTH: "its values are spread too smoothly",
+    COARSE: "its own steps are too coarse",
+    DECODED: "it looks like a decoded JPEG",
+    NEAR_MIDDLES: "too few values lie near band middles",
 }
 
 
@@ -494,7 +612,7 @@ CHI_SQUARE_PIXELS = Test(
     strong=0.9,  # overwriting every value, or 2% or more of them from the top, gave 1.0
     strong_means="Pairs of color values are as even as overwriting their lowest bits makes them.",
     no_score=SMOOTH,
-    percent=False,
+    unit="number",
     notable=0.1,
     cost=0.3,
 )
@@ -508,12 +626,64 @@ CHI_SQUARE_COEFFICIENTS = Test(
     strong=0.5,  # overwriting every value gave 1.0, from the top 5% of the image 0.57 to 1.0
     strong_means="Pairs of stored values are as even as overwriting their lowest bits makes them.",
     no_score=SMOOTH,
-    percent=False,
+    unit="number",
     notable=0.1,
     cost=1.5,
 )
 
-TESTS = (SAMPLE_PAIRS, RS_ANALYSIS, CHI_SQUARE_PIXELS, CALIBRATION, CHI_SQUARE_COEFFICIENTS)
+def _band_unsuitable_pixels(carrier) -> str | None:
+    return DECODED if _unchanged_dip_pixels(carrier.rgb()) >= _RESAVED_DIP else None
+
+
+def _band_unsuitable_coefficients(carrier) -> str | None:
+    steps = carrier.luma_steps()
+    if np.any(steps[sturdy._ROWS, sturdy._COLUMNS] > sturdy._COARSEST_STEP * sturdy.BANDS):
+        return COARSE
+    return RESAVED if _unchanged_dip_coefficients(carrier) >= _RESAVED_DIP else None
+
+
+_STURDY = "this tool's sturdy mode: brightness values moved next to the middles of its bands"
+_ALIGNED = "Many brightness values sit next to the middles of sturdy mode's bands, as it leaves them."
+
+BAND_ALIGNMENT_PIXELS = Test(
+    name="Band alignment",
+    looks_for=_STURDY,
+    kind="PNG",
+    measure=lambda carrier: band_alignment_pixels(carrier.rgb()),
+    untouched=(None, 3.0),  # measured -11.6 to +1.7 on photos not decoded from a JPEG
+    strong=6.0,  # sturdy mode with 200 bytes gave +9.5 to +21, at its limit +62 to +109
+    strong_means=_ALIGNED,
+    unsuitable=_band_unsuitable_pixels,
+    no_score=NEAR_MIDDLES,
+    unit="z",
+    notable=3.0,
+    cost=2.0,
+)
+
+BAND_ALIGNMENT_COEFFICIENTS = Test(
+    name="Band alignment",
+    looks_for=_STURDY,
+    kind="JPEG",
+    measure=band_alignment_coefficients,
+    untouched=(None, 3.0),  # measured -40 to +1.5 on the photos it can judge
+    strong=6.0,  # sturdy mode with 200 bytes in a shrunk photo gave +7.1 to +19, at its limit +58 to +248
+    strong_means=_ALIGNED,
+    unsuitable=_band_unsuitable_coefficients,
+    no_score=NEAR_MIDDLES,
+    unit="z",
+    notable=3.0,
+    cost=0.2,
+)
+
+TESTS = (
+    SAMPLE_PAIRS,
+    RS_ANALYSIS,
+    CHI_SQUARE_PIXELS,
+    BAND_ALIGNMENT_PIXELS,
+    CALIBRATION,
+    CHI_SQUARE_COEFFICIENTS,
+    BAND_ALIGNMENT_COEFFICIENTS,
+)
 
 
 class _Decoded:
@@ -632,3 +802,100 @@ def checked(carrier, hide: Callable[[Report], Hidden], progress: Report = nothin
         return hidden, compare(before.result(), after)
     finally:
         pool.shutdown(wait=False)
+
+
+# --- Notes on the file --------------------------------------------------------------------------
+
+# The example tables of the JPEG standard (ITU T.81, Annex K), which libjpeg scales for its quality
+# setting; most programs, and some cameras, use them.
+_STANDARD_LUMA = np.array([
+    16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56,
+    14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92,
+    49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99,
+]).reshape(8, 8)
+_STANDARD_CHROMA = np.array([
+    17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99,
+    47, 66, 99, 99, 99, 99, 99, 99, *[99] * 32,
+]).reshape(8, 8)
+_PILLOW_SAMPLE = 1_500_000  # bytes of picture compressed again to compare with a PNG's own
+
+
+def _libjpeg_table(table: np.ndarray, quality: int) -> np.ndarray:
+    scale = 5000 // quality if quality < 50 else 200 - 2 * quality
+    return np.clip((table * scale + 50) // 100, 1, 255)
+
+
+def standard_quality(tables: list[np.ndarray]) -> int | None:
+    """The libjpeg quality whose standard tables these are (brightness first), if they are."""
+    for quality in range(1, 101):
+        if np.array_equal(tables[0], _libjpeg_table(_STANDARD_LUMA, quality)) and all(
+            np.array_equal(table, _libjpeg_table(_STANDARD_CHROMA, quality)) for table in tables[1:]
+        ):
+            return quality
+    return None
+
+
+def _idat_stream(data: bytes) -> bytes:
+    from stego.carriers.png import _chunks
+
+    return b"".join(chunk[8:-4] for kind, chunk in _chunks(data) if kind == b"IDAT")
+
+
+def compressed_as_pillow_does(data: bytes) -> bool:
+    """Whether a PNG's picture data is compressed exactly as Pillow compresses it, as this tool's
+    PNG results are. Only the top of the picture is compressed again (``_PILLOW_SAMPLE`` bytes of
+    it), and the first quarter of that compared: deflate's blocks before the last depend only on
+    what came before them."""
+    with Image.open(io.BytesIO(data)) as image:
+        image.load()
+        rows = min(image.height, max(1, _PILLOW_SAMPLE // max(1, image.width * len(image.getbands()))))
+        top = image if rows == image.height else image.crop((0, 0, image.width, rows))
+        again = io.BytesIO()
+        top.save(again, format="PNG")
+    mine, theirs = _idat_stream(again.getvalue()), _idat_stream(data)
+    if rows == image.height:
+        return mine == theirs
+    length = len(mine) // 4
+    return length > 0 and mine[:length] == theirs[:length]
+
+
+def _text(value) -> str:
+    return str(value).strip("\x00 ").strip()
+
+
+def file_notes(carrier) -> list[str]:
+    """Facts about how the file was made, of the kind forensic software reports. They aren't
+    verdicts: ordinary photos have most of them too."""
+    data = carrier.data
+    notes = []
+    with Image.open(io.BytesIO(data)) as image:
+        exif, info = image.getexif(), dict(image.info)
+    if carrier.kind == "PNG":
+        if compressed_as_pillow_does(data):
+            notes.append(
+                "Its picture data is compressed exactly as Pillow (a Python library many programs "
+                "use) compresses it, as this tool's PNG results are."
+            )
+        if software := _text(info.get("Software", "")):
+            notes.append(f"Its metadata gives the software that made it as \u201c{software}\u201d.")
+        return notes
+
+    from stego.carriers.jpeg import _main_image_end, _mpf_header
+
+    jpeg = carrier._jpeg
+    quality = standard_quality([jpeg.qt[number] for number in jpeg.quant_tbl_no])
+    if quality:
+        notes.append(f"Its compression tables are libjpeg's standard ones at quality {quality}, as most programs and some cameras use.")
+    else:
+        notes.append("Its compression tables aren't libjpeg's standard ones; many cameras use their own.")
+    make, model = _text(exif.get(271, "")), _text(exif.get(272, ""))
+    camera = model if make and model.lower().startswith(make.lower().split()[0]) else f"{make} {model}".strip()
+    notes.append(f"Its metadata names a camera: {camera}." if camera else "Its metadata names no camera.")
+    if software := _text(exif.get(305, "")):
+        notes.append(f"Its metadata gives the software that last saved it as \u201c{software}\u201d.")
+    extra = len(data) - _main_image_end(data)
+    if extra and _mpf_header(data) is not None:
+        notes.append(f"{extra:,} bytes of further images follow the main one, listed in its index, as cameras' previews are.")
+    elif extra:
+        notes.append(f"{extra:,} bytes follow the end of the picture, where some hiding tools put their data.")
+    return notes

@@ -40,7 +40,7 @@ printed). The driver opens the real window (`gui.App`, built as `gui.main()` bui
 | message hidden | presses **Hide and save as…**, waits, checks the status (including the detection tests' report from before saving) and the saved file | `3-hidden.png` |
 | message read back | **Read a message** tab: same image and passphrase, compares the text | `4-read.png` |
 | key pair made | **Keys** tab: makes a key pair, checks the `pub1…` key and the key file | `5-keys.png` |
-| result checked | **Check an image** tab: checks the hidden result; both tests must find nothing | `6-check.png` |
+| result checked | **Check an image** tab: checks the hidden result; every JPEG test must find nothing | `6-check.png` |
 | crude hiding flagged | checks a PNG with every lowest bit overwritten; must find strong signs | `7-check-crude.png` |
 
 It prints `ok`/`FAIL` per step and exits 1 if any fail. With the real Argon2 settings it takes

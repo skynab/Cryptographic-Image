@@ -353,6 +353,8 @@ def test_check_reports_every_test_and_needs_no_passphrase(tmp_path, type_passphr
     assert "  Calibration (stored JPEG values changed by one): " in output
     assert "  Chi-square attack (" in output
     assert "No test found anything outside the range of untouched photos." in output
+    assert "  Band alignment (this tool's sturdy mode" in output
+    assert "  About the file (" in output and "    Its metadata names no camera." in output
     assert output.rstrip().endswith("with nothing hidden.")  # what the results do and don't mean
 
 
@@ -364,7 +366,7 @@ def test_check_flags_crude_hiding(tmp_path, capsys):
     assert main(["check", str(tmp_path / "crude.png")]) == 0
     output = capsys.readouterr().out
     assert "Far outside that range. Looks like the lowest bits of many color values were overwritten." in output
-    assert "All 3 tests found strong signs of the hiding they look for." in output
+    assert "3 of the 4 tests found strong signs of the hiding they look for." in output
 
 
 def test_check_goes_on_after_an_image_it_cant_read(cover, tmp_path, capsys):
@@ -420,4 +422,6 @@ def test_before_saving_texts():
     )
     neither = detect.Change(detect.Finding(cal, None, detect.SMALL), detect.Finding(cal, None, detect.SMALL))
     assert notes.result_check([neither]) == "Checked before saving: none of the detection tests could judge this image."
-    assert set(detect.BRIEF) == {detect.FEW, detect.SMALL, detect.COMBED, detect.RESAVED, detect.SMOOTH}
+    reasons = {detect.FEW, detect.SMALL, detect.COMBED, detect.RESAVED, detect.SMOOTH}
+    reasons |= {detect.COARSE, detect.DECODED, detect.NEAR_MIDDLES}
+    assert set(detect.BRIEF) == reasons  # every reason a test gives has a brief form

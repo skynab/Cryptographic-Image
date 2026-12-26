@@ -26,6 +26,7 @@ from tkinter import filedialog, ttk
 from stego import core, detect, keys, notes, theme
 from stego.carriers import open_carrier
 from stego.crypto import DEFAULT_KDF, KEY_OVERHEAD, OVERHEAD, KdfParams, packed_size
+from stego.progress import part
 from stego.errors import StegoError
 
 _WRAP = 380  # epx at which notes and status messages wrap, until they know how much room they have
@@ -925,18 +926,21 @@ class CheckPage(_Page):
             self.set_status("Choose the image to check.", error=True)
             return
 
-        def work(report) -> list[detect.Finding]:
-            return detect.check(open_carrier(image), report)
+        def work(report) -> tuple[list[detect.Finding], list[str]]:
+            carrier = open_carrier(image)
+            return detect.check(carrier, part(report, 0.0, 0.9)), detect.file_notes(carrier)
 
-        def done(findings: list[detect.Finding]) -> None:
-            self._show(findings)
+        def done(outcome: tuple[list[detect.Finding], list[str]]) -> None:
+            findings, file_notes = outcome
+            self._show(findings, file_notes)
             self.set_status(notes.check_summary(findings), caution=notes.check_found_something(findings))
 
         self._in_background(work, done, "Checking the image…", measured=True)
 
-    def _show(self, findings: list[detect.Finding]) -> None:
-        """Show each test's finding, or (with none) say where they will appear."""
-        self.findings = findings
+    def _show(self, findings: list[detect.Finding], file_notes: list[str] = ()) -> None:
+        """Show each test's finding and the notes on the file, or (with none) say where they will
+        appear."""
+        self.findings, self.file_notes = findings, list(file_notes)
         for child in self.results.winfo_children():
             child.destroy()
         if not findings:
@@ -962,6 +966,15 @@ class CheckPage(_Page):
             if finding.verdict in colors:
                 details.configure(foreground=colors[finding.verdict])
             details.grid(row=row + 2, column=0, sticky="w", pady=(self.px(2), 0))
+        row = 3 * len(findings)
+        if file_notes:
+            ttk.Label(self.results, style="Card.TLabel", text=notes.FILE_NOTES, justify="left").grid(
+                row=row, column=0, sticky="w", pady=(self.px(3 * theme.GAP), 0)
+            )
+        for number, note in enumerate(file_notes, 1):
+            ttk.Label(self.results, style="Note.TLabel", justify="left", text=note).grid(
+                row=row + number, column=0, sticky="w", pady=(self.px(2), 0)
+            )
         self._rewrap_results()
 
     def _rewrap_results(self, event: tk.Event | None = None) -> None:

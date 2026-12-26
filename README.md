@@ -71,8 +71,12 @@ needed or asked for:
 stego check out.jpg                               # or several images at once
 ```
 
+One test looks for this tool's own sturdy mode, which it usually notices, as sturdy mode
+is meant to survive re-saving rather than to escape such tests. After the tests come a few
+facts about how the file was made, of the kind forensic software reports.
+
 A normal result doesn't prove that nothing is hidden: most of these tests are built to
-catch cruder hiding than this tool's, and this tool's own results pass them. Pictures
+catch cruder hiding than this tool's, and this tool's normal-mode results pass them. Pictures
 that were edited or made by a computer can score outside the range with nothing hidden.
 
 Hiding runs the same tests on the original and on the result before saving it, in memory,
