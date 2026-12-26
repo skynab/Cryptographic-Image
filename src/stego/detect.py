@@ -50,12 +50,14 @@ from __future__ import annotations
 import enum
 import math
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from typing import TypeVar
 
 import numpy as np
 
 from stego import dct
-from stego.progress import Report, nothing
+from stego.progress import Report, nothing, part
 
 # --- Scores ----------------------------------------------------------------------------------
 
@@ -85,18 +87,17 @@ def spa(pixels: np.ndarray) -> float:
         u, v = _unsaturated_pairs(channel)
         if u.size < _MIN_PAIRS:
             return float("nan")
-        even = v % 2 == 0
-        x = np.count_nonzero((even & (u < v)) | (~even & (u > v)))
-        y = np.count_nonzero((even & (u > v)) | (~even & (u < v)))
-        z = np.count_nonzero(u == v)
-        w = np.count_nonzero((u // 2 == v // 2) & (u != v))
+        odd, up, down = (v & 1).astype(bool), v > u, v < u
+        ups, downs = np.count_nonzero(up), np.count_nonzero(down)
+        up_odd, down_odd = np.count_nonzero(up & odd), np.count_nonzero(down & odd)
+        x = ups - up_odd + down_odd  # v even and u < v, or v odd and u > v
+        y = downs - down_odd + up_odd  # v even and u > v, or v odd and u < v
+        z = u.size - ups - downs  # u == v
+        w = np.count_nonzero((u >> 1) == (v >> 1)) - z  # in the same pair (2k, 2k+1), but not equal
         a, b, c = (w + z) / 2, 2 * x - u.size, y - x
         roots = np.roots([a, b, c]).real if a else np.array([-c / b])
         estimates.append(float(roots.min()))
     return float(np.mean(estimates))
-
-
-_MASK = np.array([False, True, True, False])  # which values of a group RS analysis flips
 
 
 def _unsaturated_groups(channel: np.ndarray) -> np.ndarray:
@@ -106,22 +107,16 @@ def _unsaturated_groups(channel: np.ndarray) -> np.ndarray:
     return groups[((groups >= 2) & (groups <= 253)).all(axis=1)]
 
 
-def _roughness(groups: np.ndarray) -> np.ndarray:
-    return np.abs(np.diff(groups, axis=1)).sum(axis=1)
-
-
-def _rs_balance(groups: np.ndarray) -> tuple[float, float]:
-    """The share of groups made rougher minus the share made smoother, when the mask's values have
-    their lowest bit flipped (0 <-> 1, 2 <-> 3, ...), and when they are flipped the other way round
-    (-1 <-> 0, 1 <-> 2, ...)."""
-    before = _roughness(groups)
-    flipped = groups.copy()
-    flipped[:, _MASK] ^= 1
-    shifted = groups.copy()
-    shifted[:, _MASK] = ((shifted[:, _MASK] + 1) ^ 1) - 1
+def _rs_balance(x0: np.ndarray, x1: np.ndarray, x2: np.ndarray, x3: np.ndarray) -> tuple[float, float]:
+    """The share of groups (x0, x1, x2, x3) made rougher minus the share made smoother, when the
+    middle two values have their lowest bit flipped (0 <-> 1, 2 <-> 3, ...), and when they are
+    flipped the other way round (-1 <-> 0, 1 <-> 2, ...). Roughness is the sum of the differences
+    between neighbors."""
+    before = np.abs(x1 - x0) + np.abs(x2 - x1) + np.abs(x3 - x2)
     balances = []
-    for after in (_roughness(flipped), _roughness(shifted)):
-        balances.append((np.count_nonzero(after > before) - np.count_nonzero(after < before)) / len(groups))
+    for y1, y2 in ((x1 ^ 1, x2 ^ 1), (((x1 + 1) ^ 1) - 1, ((x2 + 1) ^ 1) - 1)):
+        after = np.abs(y1 - x0) + np.abs(y2 - y1) + np.abs(x3 - y2)
+        balances.append((np.count_nonzero(after > before) - np.count_nonzero(after < before)) / len(x0))
     return balances[0], balances[1]
 
 
@@ -135,8 +130,9 @@ def rs(pixels: np.ndarray) -> float:
         groups = _unsaturated_groups(channel)
         if len(groups) < _MIN_PAIRS / 4:
             return float("nan")
-        d0, dm0 = _rs_balance(groups)
-        d1, dm1 = _rs_balance(groups ^ 1)  # the same with every lowest bit flipped
+        values = np.ascontiguousarray(groups.T)  # (4, n): each position of the groups together
+        d0, dm0 = _rs_balance(*values)
+        d1, dm1 = _rs_balance(*(values ^ 1))  # the same with every lowest bit flipped
         a, b, c = 2 * (d1 + d0), dm0 - dm1 - d1 - 3 * d0, d0 - dm0
         if a == 0 and b == 0:
             return float("nan")
@@ -387,6 +383,7 @@ class Test:
     no_score: str = "This test can't judge this image."  # why, when ``measure`` gives no score
     percent: bool = True  # the score is a share, shown in percent (else a number from 0 to 1)
     cost: float = 1.0  # about how long it takes, relative to the others (for the progress bar)
+    notable: float = 0.02  # a change of the score this large or larger is worth reporting
 
     def verdict(self, score: float) -> Verdict:
         if score >= self.strong:
@@ -408,30 +405,39 @@ class Finding:
 
 _MIN_BLOCKS = 1_000  # likewise, for blocks of a JPEG (about 256 x 256 pixels)
 _RESAVED_DIP = 0.25  # dips this deep or deeper mean a JPEG was re-saved (``recompression_dip``)
-_COMBED = 0.02  # this share of gaps or more means the colors were stretched (``histogram_gaps``)
+_COMBED_SHARE = 0.02  # this share of gaps or more means the colors were stretched (``histogram_gaps``)
 
-
-_FEW = "The image is too small, or too much of it is pure black or white, to estimate this."
+# Why a test can't judge an image: in full, and briefly (``BRIEF``, for the report after hiding).
+FEW = "The image is too small, or too much of it is pure black or white, to estimate this."
+SMALL = "The image is too small to estimate this."
+COMBED = (
+    "Some color values are missing from this image while their neighbors are common, as after "
+    "stretching its contrast, which throws this test off."
+)
+RESAVED = (
+    "This JPEG looks re-saved after earlier compression (some sizes of its values are much rarer "
+    "than their neighbors), which throws this test off."
+)
+SMOOTH = "The values are spread too smoothly for this test to tell pairs of them apart."
+BRIEF = {
+    FEW: "too little of it is left once pure black and white are left out",
+    SMALL: "it is too small",
+    COMBED: "some of its color values are missing, as after stretching its contrast",
+    RESAVED: "it looks re-saved after earlier compression",
+    SMOOTH: "its values are spread too smoothly",
+}
 
 
 def _combed(carrier) -> str | None:
-    if histogram_gaps(carrier.rgb()) >= _COMBED:
-        return (
-            "Some color values are missing from this image while their neighbors are common, as "
-            "after stretching its contrast, which throws this test off."
-        )
-    return None
+    return COMBED if histogram_gaps(carrier.rgb()) >= _COMBED_SHARE else None
 
 
 def _calibration_unsuitable(carrier) -> str | None:
     rows, columns = _shifted_blocks(carrier)
     if rows * columns < _MIN_BLOCKS:
-        return "The image is too small to estimate this."
+        return SMALL
     if recompression_dip(carrier) >= _RESAVED_DIP:
-        return (
-            "This JPEG looks re-saved after earlier compression (some sizes of its values are much "
-            "rarer than their neighbors), which throws this test off."
-        )
+        return RESAVED
     return None
 
 
@@ -447,7 +453,7 @@ SAMPLE_PAIRS = Test(
     strong=0.20,  # overwriting 20% of values gave +19.6 to +24.5
     strong_means="Looks like the lowest bits of many color values were overwritten.",
     unsuitable=_combed,
-    no_score=_FEW,
+    no_score=FEW,
     cost=3.0,
 )
 
@@ -461,6 +467,9 @@ CALIBRATION = Test(
     strong_means="Looks like many of the stored values were changed.",
     unsuitable=_calibration_unsuitable,
     cost=1.5,
+    # This tool moved it by at most 0.35 points at the limit in real photos, but by up to 1.6 in a
+    # 640 x 480 picture, where it is rougher; sturdy mode at its limit, by 4.5 to 20.
+    notable=0.03,
 )
 
 RS_ANALYSIS = Test(
@@ -472,11 +481,9 @@ RS_ANALYSIS = Test(
     strong=0.20,  # overwriting 20% of values gave +20.2 to +23.2
     strong_means="Looks like the lowest bits of many color values were overwritten.",
     unsuitable=_combed,
-    no_score=_FEW,
+    no_score=FEW,
     cost=4.0,
 )
-
-_SMOOTH = "The values are spread too smoothly for this test to tell pairs of them apart."
 
 CHI_SQUARE_PIXELS = Test(
     name="Chi-square attack",
@@ -486,8 +493,9 @@ CHI_SQUARE_PIXELS = Test(
     untouched=(None, 0.2),  # measured 0 to 0.09
     strong=0.9,  # overwriting every value, or 2% or more of them from the top, gave 1.0
     strong_means="Pairs of color values are as even as overwriting their lowest bits makes them.",
-    no_score=_SMOOTH,
+    no_score=SMOOTH,
     percent=False,
+    notable=0.1,
     cost=0.3,
 )
 
@@ -499,8 +507,9 @@ CHI_SQUARE_COEFFICIENTS = Test(
     untouched=(None, 0.01),  # measured 0.000 in every photo, re-saved ones too
     strong=0.5,  # overwriting every value gave 1.0, from the top 5% of the image 0.57 to 1.0
     strong_means="Pairs of stored values are as even as overwriting their lowest bits makes them.",
-    no_score=_SMOOTH,
+    no_score=SMOOTH,
     percent=False,
+    notable=0.1,
     cost=1.5,
 )
 
@@ -549,3 +558,77 @@ def check(carrier, progress: Report = nothing) -> list[Finding]:
             findings.append(Finding(test, score))
     progress(1.0)
     return findings
+
+
+# --- Checking a result against its original ---------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Change:
+    """How one test's finding changed from the original to the result."""
+
+    before: Finding
+    after: Finding
+
+    @property
+    def test(self) -> Test:
+        return self.before.test
+
+    @property
+    def shift(self) -> float | None:
+        if self.before.score is None or self.after.score is None:
+            return None
+        return self.after.score - self.before.score
+
+    @property
+    def notable(self) -> bool:
+        """Whether the verdict changed, or the score by ``test.notable`` or more."""
+        shift = self.shift
+        return self.before.verdict is not self.after.verdict or (shift is not None and abs(shift) >= self.test.notable)
+
+
+def compare(before: list[Finding], after: list[Finding]) -> list[Change]:
+    """Each test's finding for the original and for the result, side by side."""
+    return [Change(old, new) for old, new in zip(before, after, strict=True)]
+
+
+class _Copy:
+    """What the tests read of a carrier, copied, so they can run on it while the carrier changes."""
+
+    def __init__(self, carrier):
+        self.kind, self.size = carrier.kind, carrier.size
+        if carrier.kind == "JPEG":
+            self._planes = [plane.copy() for plane in carrier.coefficient_planes()]
+            self._steps = carrier.luma_steps()
+        else:
+            self._rgb = carrier.rgb()
+
+    def rgb(self) -> np.ndarray:
+        return self._rgb
+
+    def coefficient_planes(self) -> list[np.ndarray]:
+        return self._planes
+
+    def luma_coefficients(self) -> np.ndarray:
+        return self._planes[0]
+
+    def luma_steps(self) -> np.ndarray:
+        return self._steps
+
+
+_HIDING = 0.9  # the share of the progress bar for hiding; the rest is checking the result
+Hidden = TypeVar("Hidden")
+
+
+def checked(carrier, hide: Callable[[Report], Hidden], progress: Report = nothing) -> tuple[Hidden, list[Change]]:
+    """Runs ``hide(report)``, which changes the carrier, and the tests on the carrier before and
+    after: before on a copy, alongside the hiding, so that only the check of the result adds to the
+    time. Returns what ``hide`` returned and how each test's finding changed. Nothing is saved."""
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        before = pool.submit(check, _Copy(carrier))
+        hidden = hide(part(progress, 0.0, _HIDING))
+        after = check(carrier, part(progress, _HIDING, 1.0))
+        return hidden, compare(before.result(), after)
+    finally:
+        pool.shutdown(wait=False)

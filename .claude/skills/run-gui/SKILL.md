@@ -37,7 +37,7 @@ printed). The driver opens the real window (`gui.App`, built as `gui.main()` bui
 | window opened | title is "Cryptographic Image", window is shown | `1-start.png` |
 | image chosen | picks a generated 1024×768 JPEG (`camera_like` in `tests/images.py`, quality 85) and checks the capacity note | |
 | (filled in) | types a message and the passphrase twice | `2-hide-filled.png` |
-| message hidden | presses **Hide and save as…**, waits, checks the status and the saved file | `3-hidden.png` |
+| message hidden | presses **Hide and save as…**, waits, checks the status (including the detection tests' report from before saving) and the saved file | `3-hidden.png` |
 | message read back | **Read a message** tab: same image and passphrase, compares the text | `4-read.png` |
 | key pair made | **Keys** tab: makes a key pair, checks the `pub1…` key and the key file | `5-keys.png` |
 | result checked | **Check an image** tab: checks the hidden result; both tests must find nothing | `6-check.png` |

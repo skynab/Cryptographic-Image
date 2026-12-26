@@ -75,6 +75,11 @@ A normal result doesn't prove that nothing is hidden: most of these tests are bu
 catch cruder hiding than this tool's, and this tool's own results pass them. Pictures
 that were edited or made by a computer can score outside the range with nothing hidden.
 
+Hiding runs the same tests on the original and on the result before saving it, in memory,
+and says whether any score moved much or any verdict changed. It saves the result either
+way. The check adds about a second to a 12-megapixel JPEG and a few seconds to a large
+PNG; `--no-check` skips it.
+
 ## Standalone Windows programs
 
 To give the tool to someone who doesn't have Python, build two self-contained programs

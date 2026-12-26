@@ -7,7 +7,7 @@ from os import PathLike
 from pathlib import Path
 
 from stego.carriers import MIN_FIT
-from stego.detect import Finding, Test, Verdict
+from stego.detect import BRIEF, Change, Finding, Test, Verdict
 from stego.errors import StegoError
 
 AFTER_HIDING = (
@@ -179,3 +179,44 @@ def check_summary(findings: list[Finding]) -> str:
 def check_found_something(findings: list[Finding]) -> bool:
     """Whether any test scored outside the range of untouched photos."""
     return any(finding.verdict in (Verdict.UNUSUAL, Verdict.STRONG) for finding in findings)
+
+
+def _move_text(test: Test, shift: float) -> str:
+    return f"{100 * shift:+.1f} points" if test.percent else f"{shift:+.2f}"
+
+
+_WHERE = {
+    Verdict.NORMAL: "within the range of untouched photos",
+    Verdict.UNUSUAL: "outside the range of untouched photos",
+    Verdict.STRONG: "far outside the range of untouched photos",
+}
+
+
+def _change_text(change: Change) -> str:
+    """A sentence on what changed for one test."""
+    test, before, after = change.test, change.before, change.after
+    if before.score is not None and after.score is None:
+        return f"{test.name} can no longer judge the result: {BRIEF.get(after.reason, after.reason)}."
+    if before.score is None:
+        return f"{test.name} couldn't judge the original, but scores the result {score_text(test, after.score)}."
+    text = f"{test.name} moved from {score_text(test, before.score)} to {score_text(test, after.score)}"
+    if after.verdict is not before.verdict:
+        text += f", now {_WHERE[after.verdict]}"
+    return text + "."
+
+
+def result_check(changes: list[Change]) -> str:
+    """What the detection tests saw change between the original and the result, before saving.
+    Short, since it is shown with the other news about hiding."""
+    lead = "Checked before saving:"
+    notable = [change for change in changes if change.notable]
+    if notable:
+        return " ".join([lead, *map(_change_text, notable), "A shorter message changes the image less."])
+    moved = [change for change in changes if change.shift is not None]
+    if not moved:
+        return f"{lead} none of the detection tests could judge this image."
+    largest = max(moved, key=lambda change: abs(change.shift) / change.test.notable)
+    return (
+        f"{lead} the detection tests saw no notable change (the largest: {largest.test.name}, "
+        f"{_move_text(largest.test, largest.shift)})."
+    )

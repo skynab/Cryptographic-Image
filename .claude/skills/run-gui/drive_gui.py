@@ -158,7 +158,8 @@ def main() -> int:
     hide.hide_button.invoke()
     wait(app)
     capture(root, out / "3-hidden.png")
-    step("message hidden", status(hide).startswith("Hid ") and result.exists(), status(hide))
+    checked = "Checked before saving:" in status(hide)  # the detection tests ran before saving
+    step("message hidden", status(hide).startswith("Hid ") and checked and result.exists(), status(hide))
 
     # Read it back.
     app.notebook.select(app.read_page.frame)

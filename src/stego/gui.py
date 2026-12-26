@@ -645,17 +645,19 @@ class HidePage(_Page):
             self.set_status(str(error), error=True)
             return
 
-        def work(report):
+        def hide(report):
             if recipient is not None:
-                result = core.hide_for(carrier, message, recipient, sturdy=sturdy, progress=report)
-            else:
-                result = core.hide(
-                    carrier, message, passphrase, params=self.app.params, sturdy=sturdy, progress=report
-                )
-            carrier.save(output)
-            return result
+                return core.hide_for(carrier, message, recipient, sturdy=sturdy, progress=report)
+            return core.hide(carrier, message, passphrase, params=self.app.params, sturdy=sturdy, progress=report)
 
-        def done(result) -> None:
+        def work(report):
+            # The detection tests run on the original and the result before it is saved.
+            result, changes = detect.checked(carrier, hide, report)
+            carrier.save(output)
+            return result, changes
+
+        def done(outcome) -> None:
+            result, changes = outcome
             self.passphrase.set("")
             self.repeat.set("")
             summary = notes.hiding_summary(len(message), output, result, carrier)
@@ -663,7 +665,9 @@ class HidePage(_Page):
                 summary = f"{shrunk} {summary}"
             if recipient is not None:
                 summary += " Only the owner of the private key for that public key can read it."
-            self.set_status(f"{summary}\n\n{notes.AFTER_HIDING_STURDY if sturdy else notes.AFTER_HIDING}", success=True)
+            after = notes.AFTER_HIDING_STURDY if sturdy else notes.AFTER_HIDING
+            notable = any(change.notable for change in changes)
+            self.set_status(f"{summary} {notes.result_check(changes)}\n\n{after}", success=not notable, caution=notable)
 
         self._in_background(work, done, "Hiding the message…", measured=True)
 

@@ -57,6 +57,12 @@ def build_parser() -> argparse.ArgumentParser:
         "size, and keeps the color profile but none of the camera's other details, such as the "
         "date and place it was taken.",
     )
+    emb.add_argument(
+        "--no-check",
+        action="store_true",
+        help="Don't run the detection tests (see check) on the original and the result before "
+        "saving. The check adds a second or two, a few seconds for a large PNG.",
+    )
     emb.add_argument("--force", action="store_true", help="Replace the output file if it exists.")
 
     ext = sub.add_parser("extract", help="Recover and decrypt a hidden message.")
@@ -195,16 +201,24 @@ def _embed(args: argparse.Namespace) -> int:
     _print_warnings(carrier)
 
     passphrase = _ask_passphrase(confirm=True) if recipient is None else None
+
+    def hide(report):
+        if recipient is not None:
+            return core.hide_for(carrier, message, recipient, sturdy=args.sturdy, progress=report)
+        return core.hide(carrier, message, passphrase, sturdy=args.sturdy, progress=report)
+
     progress = _ProgressLine()
     try:
-        if recipient is not None:
-            result = core.hide_for(carrier, message, recipient, sturdy=args.sturdy, progress=progress)
+        if args.no_check:
+            result, changes = hide(progress), None
         else:
-            result = core.hide(carrier, message, passphrase, sturdy=args.sturdy, progress=progress)
+            result, changes = detect.checked(carrier, hide, progress)
         carrier.save(output)
     finally:
         progress.clear()
     print(notes.hiding_summary(len(message), output, result, carrier))
+    if changes is not None:
+        print(notes.result_check(changes))
     print(notes.AFTER_HIDING_STURDY if args.sturdy else notes.AFTER_HIDING)
     return 0
 

@@ -597,17 +597,40 @@ elsewhere. Ground rules:
   - Not done: the lowest bits drawn as a picture ("visual attack"). It is known to
     show crude hiding mainly in pictures with large flat areas; in camera photos the
     lowest bits look like noise anyway (not tried here). It can be added later.
-- [ ] **9d. Every result checked before it is saved.** Hiding already holds the
-  original in memory, so the tests run on it and on the result before anything is
-  written, and the shift is reported: "the tests see no change beyond what
-  untouched images vary by", or which moved and by how much. Knowing the image's
-  own starting point makes this far more sensitive than a one-image check. Nothing
-  extra is written.
-  - Reported, not refused, to start with: at the limit the shifts are within
-    run-to-run noise already. Whether a large shift should block saving (as sturdy
-    mode's self-check does) is decided after measuring.
-  - On by default in both the command line and the window, if it adds no more
-    than a second or two to a 12 MP photo (to be measured).
+- [x] **9d. Every result checked before it is saved.** Hiding already holds the
+  original in memory, so the `stego check` tests run on it and on the result before
+  anything is written, and what changed is reported. Nothing extra is written.
+  Done in `detect.checked`, used by `stego embed` and the window's hide page:
+  - **What is reported:** "Checked before saving: the detection tests saw no
+    notable change (the largest: Calibration, −0.1 points)", or, for each test whose
+    verdict changed or whose score moved notably, from what to what ("Calibration
+    can no longer judge the result: it looks re-saved after earlier compression"),
+    with "A shorter message changes the image less." Notable is 2 points for SPA and
+    RS, 3 for calibration (rougher in small pictures: this tool moved it by up to 1.6
+    points in a 640 × 480 one) and 0.1 for the chi-square attacks. The command line
+    prints it after the summary; the window adds it to the summary, and the status
+    bar turns amber instead of green when something is notable.
+  - **Reported, not refused.** On the ten photos (JPEGs as taken, and PNGs at 1600
+    pixels) normal mode was never notable, with 200 bytes or at the limit: scores
+    moved by at most 0.22 points. Sturdy mode in PNGs wasn't either (at most 1.65
+    points). Sturdy mode in JPEGs was, at its limit on all 6 photos it could be used
+    on (its bands leave the gaps of re-saving, so calibration can no longer judge
+    the result) and with 200 bytes on 1 of 6 (calibration −3.1 points). That is what
+    step 8d says of sturdy mode, so refusing would only stop sturdy mode; a refusal
+    can be added later if normal mode ever shows notable changes.
+  - **Cost:** the original is tested on a copy while hiding runs (in a second
+    thread), so only the check of the result adds time: a median of 0.7 s for the
+    JPEGs as taken (about 1 s at 12 MP, 1.5 s at 20 MP) and 0.4 s for the PNGs at
+    1600 pixels; about 3 s for a 12 MP PNG, whose hiding takes 9 to 16 s. To get
+    there, SPA and RS were rewritten to do the same sums with fewer copies (1.7 and
+    2.4 times as fast, the same scores to the last digit). On by default;
+    `stego embed --no-check` skips it. The progress bar gives hiding 90%, the check
+    the rest.
+  - The run-gui driver now also checks that hiding reports the check.
+  - **Window height:** the report makes the hide page's status a little longer. In
+    sturdy mode with both of its notes showing, the page wants about 940 pixels with
+    a short file path (920 before), which fits a 1080-pixel screen with the window
+    near the top. The page was already taller than smaller screens.
 - [ ] **9e. Tests that know how this tool works.** The person checking may know the
   method, only not the passphrase.
   - **Sturdy mode's band alignment without the original.** Today's test needs the

@@ -388,3 +388,36 @@ def test_check_texts():
     assert notes.check_summary([found]) == "The test scored outside the range of untouched photos."
     normal = detect.Finding(detect.CHI_SQUARE_COEFFICIENTS, 0.0)
     assert notes.check_summary([found, normal]) == "1 of the 2 tests scored outside the range of untouched photos."
+
+
+def test_embed_checks_the_result_before_saving(cover, tmp_path, type_passphrases, capsys):
+    type_passphrases(PASS, PASS)
+    assert main(["embed", str(cover), "-o", str(tmp_path / "out.png"), "-m", "hello"]) == 0
+    output = capsys.readouterr().out
+    assert "Checked before saving: the detection tests saw no notable change (the largest: " in output
+
+    type_passphrases(PASS, PASS)
+    assert main(["embed", str(cover), "-o", str(tmp_path / "out2.png"), "-m", "hello", "--no-check"]) == 0
+    assert "detection tests" not in capsys.readouterr().out
+
+
+def test_before_saving_texts():
+    from stego import detect, notes
+
+    cal = detect.CALIBRATION
+    quiet = detect.Change(detect.Finding(cal, -0.007), detect.Finding(cal, -0.004))
+    assert notes.result_check([quiet]) == (
+        "Checked before saving: the detection tests saw no notable change (the largest: Calibration, +0.3 points)."
+    )
+    moved = detect.Change(detect.Finding(cal, -0.007), detect.Finding(cal, -0.157))
+    assert notes.result_check([moved]) == (
+        "Checked before saving: Calibration moved from -0.7% to -15.7%, now outside the range of untouched "
+        "photos. A shorter message changes the image less."
+    )
+    lost = detect.Change(detect.Finding(cal, -0.007), detect.Finding(cal, None, detect.RESAVED))
+    assert "Calibration can no longer judge the result: it looks re-saved after earlier compression." in (
+        notes.result_check([lost])
+    )
+    neither = detect.Change(detect.Finding(cal, None, detect.SMALL), detect.Finding(cal, None, detect.SMALL))
+    assert notes.result_check([neither]) == "Checked before saving: none of the detection tests could judge this image."
+    assert set(detect.BRIEF) == {detect.FEW, detect.SMALL, detect.COMBED, detect.RESAVED, detect.SMOOTH}

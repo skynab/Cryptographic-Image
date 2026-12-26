@@ -357,7 +357,8 @@ def test_hiding_shows_how_far_along_it_is(app, cover, tmp_path, monkeypatch, fas
     choose(monkeypatch, tmp_path / "out.png")
     page.hide_button.invoke()
     finish(app)
-    assert ("Hiding the message… 50%", "determinate") in seen
+    # Hiding fills the first 90% of the bar; checking the result with the detection tests, the rest.
+    assert (f"Hiding the message… {round(50 * gui.detect._HIDING)}%", "determinate") in seen
     assert "Hid 48 bytes" in status(page)
     assert str(page.progress.cget("mode")) == "indeterminate"  # ready for work that can't measure itself
 
@@ -473,3 +474,29 @@ def test_check_shows_what_stands_out(app, tmp_path, monkeypatch):
 def test_check_needs_an_image(app):
     app.check_page.check_button.invoke()
     assert status(app.check_page) == "Choose the image to check."
+
+
+def test_hiding_checks_the_result_before_saving(app, cover, tmp_path, monkeypatch, fast_kdf):
+    page = fill_hide_page(app, monkeypatch, cover)
+    choose(monkeypatch, tmp_path / "out.png")
+    page.hide_button.invoke()
+    finish(app)
+    assert "(0.0" in status(page) and "%). Checked before saving: the detection tests saw no notable change" in status(page)
+    assert str(page.status_bar.cget("style")) == "Success.InfoBar.TFrame"
+
+    real_hide = core.hide
+
+    def crude_hide(carrier, *args, **options):  # hides properly, then overwrites lowest bits too
+        result = real_hide(carrier, *args, **options)
+        values = carrier._pixels[:, : carrier._colors]
+        values[...] = (values & 0xFE) | np.random.default_rng(0).integers(0, 2, values.shape).astype(np.uint8)
+        return result
+
+    monkeypatch.setattr(gui.core, "hide", crude_hide)
+    fill_hide_page(app, monkeypatch, cover)
+    choose(monkeypatch, tmp_path / "crude.png")
+    page.hide_button.invoke()
+    finish(app)
+    assert "now far outside the range of untouched photos" in status(page)
+    assert str(page.status_bar.cget("style")) == "Caution.InfoBar.TFrame"
+    assert (tmp_path / "crude.png").exists()  # reported, not refused

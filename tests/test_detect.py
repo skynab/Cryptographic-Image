@@ -301,3 +301,62 @@ def test_the_spa_and_rs_bounds_catch_overwritten_bits(covers, tmp_path):
     before, after = scores(cover), scores(out)
     for name in ("spa", "rs"):
         assert after[name] - before[name] > LARGEST_SHIFT[name], name
+
+
+# --- Checking a result against its original (``detect.checked``) ----------------------------
+
+
+def overwrite_carrier_bits(carrier, share, rng):
+    """Crude hiding straight into a PNG carrier: lowest bits of a share of its color values overwritten."""
+    values = carrier._pixels[:, : carrier._colors]
+    flat = values.reshape(-1).copy()
+    where = rng.choice(flat.size, int(share * flat.size), replace=False)
+    flat[where] = (flat[where] & 0xFE) | rng.integers(0, 2, where.size).astype(np.uint8)
+    carrier._pixels[:, : carrier._colors] = flat.reshape(values.shape)
+
+
+@pytest.mark.parametrize("kind", ["PNG", "JPEG"])
+def test_checked_tests_the_original_and_the_result(kind, covers, tmp_path, fast_kdf):
+    cover = covers[kind]
+    carrier = open_carrier(cover)
+    message = np.random.default_rng(0).bytes(core.safe_capacity(carrier))
+    result, changes = detect.checked(carrier, lambda report: core.hide(carrier, message, PASSPHRASE, params=fast_kdf, progress=report))
+    assert result.values_changed > 0
+    # The original was tested as it was, though hiding changed the carrier meanwhile.
+    assert [change.before for change in changes] == detect.check(open_carrier(cover))
+    out = tmp_path / f"out{cover.suffix}"
+    carrier.save(out)
+    assert [change.after for change in changes] == detect.check(open_carrier(out))
+    assert not any(change.notable for change in changes)  # this tool, at its limit
+
+
+def test_checked_notices_crude_hiding(covers):
+    carrier = open_carrier(covers["PNG"])
+    _, changes = detect.checked(carrier, lambda report: overwrite_carrier_bits(carrier, 0.3, np.random.default_rng(0)))
+    spa = next(change for change in changes if change.test is SPA)
+    assert spa.notable and spa.after.verdict is Verdict.STRONG and spa.shift > 0.2
+
+
+def test_checked_says_how_far_along_it_is(covers, fast_kdf):
+    carrier = open_carrier(covers["JPEG"])
+    shares = []
+    detect.checked(carrier, lambda report: core.hide(carrier, b"hi", PASSPHRASE, params=fast_kdf, progress=report), shares.append)
+    assert shares == sorted(shares) and shares[-1] == 1.0
+    assert any(share <= detect._HIDING for share in shares) and any(detect._HIDING < share < 1 for share in shares)
+
+
+def test_checked_passes_on_a_failure_to_hide(covers):
+    def fail(report):
+        raise core.CapacityError("too big")
+
+    with pytest.raises(core.CapacityError):
+        detect.checked(open_carrier(covers["PNG"]), fail)
+
+
+def test_a_change_is_notable_when_the_verdict_changes():
+    near = detect.Finding(CALIBRATION, 0.039)
+    over = detect.Finding(CALIBRATION, 0.041)
+    assert detect.Change(near, over).notable  # moved little, but out of the range
+    assert not detect.Change(near, detect.Finding(CALIBRATION, 0.03)).notable
+    resaved = detect.Finding(CALIBRATION, None, "looks re-saved")
+    assert detect.Change(near, resaved).notable and detect.Change(near, resaved).shift is None
