@@ -6,6 +6,7 @@ from collections import Counter
 from os import PathLike
 from pathlib import Path
 
+from stego import shrinking
 from stego.carriers import MIN_FIT
 from stego.detect import BRIEF, Change, Finding, Test, Verdict
 from stego.errors import StegoError
@@ -18,8 +19,16 @@ AFTER_HIDING = (
 AFTER_HIDING_STURDY = (
     "The message should survive the image being re-saved as a JPEG at quality 70 or more, but not "
     "being resized, cropped or edited. Many apps shrink large photos, which erases it, unless the "
-    "image was shrunk first to a size the app keeps. Before relying on an app, send the image to "
-    "yourself through it and check that it can still be read.\n"
+    "image was shrunk first to a size the app keeps, or the message was hidden to survive shrinking. "
+    "Before relying on an app, send the image to yourself through it and check that it can still "
+    "be read.\n"
+    "Delete the original image, so the two can never be compared."
+)
+AFTER_HIDING_SHRINKING = (
+    "The message should survive the image being shrunk to as small as {size:,} pixels on its longer "
+    "side and re-saved as a JPEG at quality 70 or more, as most apps do, but not being cropped, "
+    "edited or shrunk further. Some apps crop photos too, or shrink them more than others. Before "
+    "relying on an app, send the image to yourself through it and check that it can still be read.\n"
     "Delete the original image, so the two can never be compared."
 )
 SHRINKING = (
@@ -29,10 +38,12 @@ SHRINKING = (
 )
 FIT_PROBLEM = f"Give the size to shrink to as a whole number of pixels, at least {MIN_FIT}."
 STURDY = (
-    "Sturdy mode survives the image being re-saved at JPEG quality 70 or more (as many apps do), "
-    "but not resizing or cropping. It holds less, changes the image more, and is easier for "
-    "detection software to notice."
+    "Sturdy mode survives the image being re-saved at JPEG quality 70 or more (as many apps do). "
+    "It holds less, changes the image more, and is easier for detection software to notice. Most "
+    "apps also shrink large photos: pick the smallest size an app may shrink it to, and the message "
+    "survives that too, as long as the image isn't cropped. It then holds less again."
 )
+SHRINKING_LIMIT_NOTE = "Photos with fine texture need a stronger change, and then hold less."
 SHORT_PASSPHRASE = 12
 SHORT_PASSPHRASE_NOTE = (
     "This passphrase is short. Anyone who gets the image can try to guess it, as often as "
@@ -85,7 +96,22 @@ def check_result_type(carrier, path: str | PathLike) -> None:
         )
 
 
+def after_hiding(result) -> str:
+    """What to do with the result, for how it was hidden."""
+    if result.survives is not None:
+        return AFTER_HIDING_SHRINKING.format(size=result.survives)
+    return AFTER_HIDING_STURDY if result.sturdy else AFTER_HIDING
+
+
 def hiding_summary(message_size: int, output: str | PathLike, result, carrier) -> str:
+    if result.survives is not None:
+        text = (
+            f"Hid {message_size:,} bytes in {output} in sturdy mode, to survive shrinking to "
+            f"{result.survives:,} pixels, by changing {result.values_changed:,} of its values."
+        )
+        if result.step is not None and result.step > shrinking.STEPS[0]:
+            text += " The image's fine texture needed a stronger change than usual."
+        return text
     if result.sturdy:
         return (
             f"Hid {message_size:,} bytes in {output} in sturdy mode, by changing "

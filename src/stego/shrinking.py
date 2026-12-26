@@ -83,7 +83,7 @@ _SIZE_SLACK = 8  # a received picture this much smaller than a size may still ha
 _KB = np.array([[-1, 2, -1], [2, -4, 2], [-1, 2, -1]], dtype=np.float32) / 4  # high-pass filter
 
 _SMALLER_THAN = (
-    "This image is smaller than {size} pixels on its longer side, so it can't be shrunk to that. "
+    "This image is smaller than {size:,} pixels on its longer side, so it can't be shrunk to that. "
     "Pick a smaller size."
 )
 _FAILED_CHECK = (

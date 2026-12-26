@@ -46,20 +46,30 @@ original image afterwards so the two can never be compared.
 If the image has to pass through an app that re-saves it, hide the message in sturdy
 mode instead (`--sturdy`, or *Sturdy mode* in the window). It then survives being
 re-saved as a JPEG at quality 70 or more, even in another format or turned upright,
-but not being resized or cropped. Many apps also shrink large photos: `--fit 1600`
-shrinks the photo first so its longer side is at most 1600 pixels (use the app's size
-or less), and the result keeps its color profile but none of the camera's other
-details, such as the date and place. Send the image to yourself through the app first
-and check that the message can still be read. Sturdy mode holds much less (about 8 KB
-in a 12-megapixel photo, 1.3 KB at 1600 × 1200), changes the image more, and is easier
-for detection software to notice. Unless it is shrunk, it needs a photo straight from
-a camera or phone, or a PNG: not a JPEG that was already compressed strongly. Reading
-needs no option:
+but not being resized or cropped. Sturdy mode holds much less (about 8 KB in a
+12-megapixel photo), changes the image more, and is easier for detection software to
+notice. It needs a photo straight from a camera or phone, or a PNG: not a JPEG that was
+already compressed strongly.
+
+Most apps also shrink large photos. To survive that too, pick the smallest size an app
+may shrink the photo to: `--survives-shrinking 1280`, `960` or `640` (in the window,
+*It survives: shrinking to ...*). The message then survives the photo being shrunk to
+any size down to that, by any of the usual methods, and re-saved, but not cropped. It
+holds less again: about 730, 380 or 130 bytes in a 4:3 photo, and less in photos with
+fine texture (granite, gravel, film grain), which need a stronger change; hiding says
+so. The photo must be at least the size picked.
+
+The older way still works: `--fit 1600` shrinks the photo first so its longer side is
+at most 1600 pixels (use the app's size or less), so an app that keeps that size leaves
+it alone. The result keeps its color profile but none of the camera's other details,
+such as the date and place. Either way, send the image to yourself through the app
+first and check that the message can still be read. Reading needs no option:
 
 ```powershell
-stego embed photo.jpg -o out.jpg --sturdy          # works with --to as well
+stego embed photo.jpg -o out.jpg --sturdy                     # works with --to as well
+stego embed photo.jpg -o out.jpg --survives-shrinking 1280     # implies --sturdy
 stego embed photo.jpg -o out.jpg --sturdy --fit 1600
-stego extract resaved.jpg                         # the same as for any other image
+stego extract received.jpg                                    # the same as for any other image
 ```
 
 To see what well-known detection tests make of an image, yours or one you were sent,

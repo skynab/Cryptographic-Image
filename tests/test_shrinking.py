@@ -214,7 +214,7 @@ def test_a_message_too_big_for_the_step_needed_is_refused_with_that_steps_limit(
 
 def test_images_smaller_than_the_size_and_see_through_ones_are_refused(tmp_path, picture):
     picture.save(tmp_path / "small.png")
-    assert "smaller than 1280" in core.sturdy_problem(open_carrier(tmp_path / "small.png"), 1280)
+    assert "smaller than 1,280" in core.sturdy_problem(open_carrier(tmp_path / "small.png"), 1280)
     assert core.safe_capacity(open_carrier(tmp_path / "small.png"), survives=1280) == 0
     with pytest.raises(UnsupportedImageError):
         core.check_fits(open_carrier(tmp_path / "small.png"), b"hi", survives=1280)

@@ -918,18 +918,38 @@ be redone properly in 10a):
     `_960_shrunk.jpg` (turned, shrunk from 1200 to 1000 pixels and re-saved at 75)
     and `sample_key_sturdy_v2_640.jpg` (for `sample.key`), made with the real Argon2
     settings.
-- [ ] **10c. The command line and the window.** `stego embed photo.jpg -o out.jpg
-  --sturdy --survives 1280` (name to be settled; plain `--sturdy` stays layout 1,
-  for re-saving only). In the window, sturdy mode gets a choice: "Survives
-  re-saving" (as now) or "Also survives shrinking to: 1280 / 960 / 640 pixels". The
-  capacity shown and `stego capacity` follow the choice. Then:
-  - **The report after hiding** says what the message survives, and still advises
-    testing the app first, since an app may also crop.
-  - **The check before saving (9d)** and band alignment (9e): see what they say about
-    the new results, and whether a test that knows layout 2 belongs in `stego check`
-    (one without the key can't measure the lattice, as it can layout 1's bands).
-  - **"Limits to know up front"** and the README updated: shrinking is no longer the
-    end of a sturdy message, cropping still is.
+- [x] **10c. The command line and the window.** Done:
+  - **Command line:** `stego embed photo.jpg -o out.jpg --survives-shrinking 1280` (or
+    960, 640; implies `--sturdy`, works with `--to` and `--fit`). Plain `--sturdy`
+    stays layout 1, for re-saving only. `stego capacity` lists each size with its
+    limit, or why it can't be used, and says that photos with fine texture hold less.
+  - **Window:** with sturdy mode ticked, "It survives: re-saving / shrinking to 1,280 /
+    960 / 640 pixels". The image's note and the message's count follow the choice
+    ("Surviving shrinking to 960 pixels, it can hide up to 382 bytes. Photos with fine
+    texture need a stronger change, and then hold less."), and a photo smaller than
+    the size says so before anything is asked. "Shrink it first" is shown only for
+    re-saving: a message that survives shrinking leaves the shrinking to the app.
+  - **The report after hiding** says what the message survives ("in sturdy mode, to
+    survive shrinking to 960 pixels"), adds that the image's fine texture needed a
+    stronger change when it did, and advises sending it to yourself first: apps may
+    crop, or shrink more than others (`notes.after_hiding`). The sturdy-mode text now
+    mentions the choice.
+  - **The check before saving (9d)** on the ten photos with 200 bytes at each size (29
+    hidden; one too big for its step): 2 notable, both calibration on the 1.4 MP film
+    scan (4 and 5 points); elsewhere calibration moved by at most 3 points and band
+    alignment by at most 2.4, and the other tests not at all. Reported, not refused,
+    as for layout 1.
+  - **No test for layout 2 in `stego check`:** band alignment (9e) measures layout 1's
+    bands, which are the same in every image. Layout 2's lattice has a keyed offset
+    and keyed signs for every unit, so without the passphrase there is nothing fixed
+    to measure. What a detector could look for is the change itself (smooth, and in a
+    JPEG in the blocks' averages); 9f's kind of detector would be the tool for that.
+  - **README** and "Limits to know up front": shrinking is no longer the end of a
+    sturdy message, cropping still is. The run-gui skill knows the new choice.
+  - Tested in `tests/test_cli.py` (embed and read after an app-like shrink, capacity,
+    an unknown size) and `tests/test_gui.py` (the choice, the notes, hiding and reading
+    after a shrink, a photo too small). Checked in the real window with the run-gui
+    driver (all steps pass) and a script that picks 960, hides, and reads back.
 - [ ] **10d. Real photos, and real apps.** The ten photos through every pipeline,
   at each size, with 200 bytes and at the limit, recording what survived, PSNR, and
   times. Real apps can't be driven from here, so a short list of what to try by hand
@@ -949,6 +969,7 @@ stego embed photo.jpg -o out.jpg --to pub1...    (only the key's owner can read 
 stego extract out.jpg --key my.key               (asks for the key file's passphrase)
 stego embed photo.jpg -o out.jpg --sturdy        (survives re-saving; reading needs no option)
 stego embed photo.jpg -o out.jpg --sturdy --fit 1600   (shrinks it first, for apps that shrink photos)
+stego embed photo.jpg -o out.jpg --survives-shrinking 1280   (survives shrinking to 1280, 960 or 640 too)
 stego check photo.jpg                            (well-known tests for hidden data; no passphrase)
 ```
 
@@ -957,9 +978,10 @@ stego check photo.jpg                            (well-known tests for hidden da
 - **Re-compressing the image destroys the message,** unless it was hidden in
   sturdy mode (step 8d). Most social media and messaging apps re-save uploaded
   images. Send the image as a file: an email attachment, a cloud link, or "send
-  as document". Sturdy mode survives re-saving at JPEG quality 70 or more, but
-  not resizing or cropping (which many apps also do), holds far less, and is
-  easier to detect.
+  as document". Sturdy mode survives re-saving at JPEG quality 70 or more, holds
+  far less, and is easier to detect. With `--survives-shrinking` (steps 10a–10c) it
+  also survives shrinking to as small as 1280, 960 or 640 pixels, and holds less
+  again. Cropping still erases it.
 - **Fooling the eye is easy; fooling dedicated detection software is harder.**
   Modern detectors can flag images carrying a lot of hidden data, so the tool
   caps messages well below the image's maximum. A short text message in a normal

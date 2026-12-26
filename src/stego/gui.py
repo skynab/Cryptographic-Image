@@ -23,7 +23,7 @@ from importlib import resources
 from pathlib import Path
 from tkinter import filedialog, ttk
 
-from stego import core, detect, keys, notes, theme
+from stego import core, detect, keys, notes, shrinking, theme
 from stego.carriers import open_carrier
 from stego.crypto import DEFAULT_KDF, KEY_OVERHEAD, OVERHEAD, KdfParams, packed_size
 from stego.progress import part
@@ -595,8 +595,8 @@ class _Cover:
 
     kind: str
     warnings: list[str]
-    limits: dict[tuple[bool, bool], int]  # by (for a public key, sturdy mode)
-    sturdy_problem: str | None
+    limits: dict[tuple[bool, str], int]  # by (for a public key, mode: "normal", "sturdy" or a size)
+    problems: dict[str, str | None]  # why each sturdy mode can't be used, by mode
     fit: int | None  # what it was shrunk to fit, if anything
     shrinking: str | None  # how it will be shrunk, if it will be
 
@@ -608,6 +608,7 @@ class HidePage(_Page):
         self.lock = tk.StringVar(value="passphrase")
         self.recipient = tk.StringVar()
         self.sturdy = tk.BooleanVar(value=False)
+        self.survives = tk.StringVar(value="sturdy")  # "sturdy" (re-saving only) or a size
         self.shrink = tk.BooleanVar(value=False)
         self.fit = tk.StringVar(value="1600")
         self._cover: _Cover | None = None
@@ -653,6 +654,15 @@ class HidePage(_Page):
                         padx=(self.px(theme.LABEL_GAP), 0), pady=(self.px(theme.EDGE), 0))
             with self._group() as self._sturdy_widgets:
                 self._note(text=notes.STURDY)
+                # Reads "re-saving / shrinking to 1,280 / 960 / 640 pixels".
+                sizes = list(reversed(shrinking.SIZES))
+                labels = [f"shrinking to {sizes[0]:,}", *(f"{size:,}" for size in sizes[1:])]
+                labels[-1] += " pixels"
+                choices = [("re-saving", "sturdy"), *zip(labels, map(str, sizes))]
+                self._choice_row("It survives:", self.survives, choices, self._survives_changed)
+            # Shrinking first is for a message that survives re-saving only: one that survives
+            # shrinking is left to the app to shrink.
+            with self._group() as self._shrink_widgets:
                 holder = ttk.Frame(self.area, style="OnCard.TFrame")
                 self._place(holder, row=self._next_row(), column=1, columnspan=2, sticky="w",
                             padx=(self.px(theme.LABEL_GAP), 0))
@@ -700,16 +710,20 @@ class HidePage(_Page):
                 self.cover_info.configure(text=notes.describe(error), foreground=_ERROR)
                 self._update_size()
                 return
-            limits = {
-                (for_key, sturdy): core.safe_capacity(carrier, for_key=for_key, sturdy=sturdy)
-                for for_key in (False, True)
-                for sturdy in (False, True)
-            }
+            sizes = {str(size): size for size in shrinking.SIZES}
+            limits = {}
+            for for_key in (False, True):
+                limits[for_key, "normal"] = core.safe_capacity(carrier, for_key=for_key)
+                limits[for_key, "sturdy"] = core.safe_capacity(carrier, for_key=for_key, sturdy=True)
+                for mode, size in sizes.items():
+                    limits[for_key, mode] = core.safe_capacity(carrier, for_key=for_key, survives=size)
+            problems = {"sturdy": core.sturdy_problem(carrier)}
+            problems |= {mode: core.sturdy_problem(carrier, size) for mode, size in sizes.items()}
             self._cover = _Cover(
                 carrier.kind,
                 list(carrier.warnings),
                 limits,
-                core.sturdy_problem(carrier),
+                problems,
                 fit,
                 notes.shrink_summary(carrier, ahead=True),
             )
@@ -719,7 +733,7 @@ class HidePage(_Page):
     def _fit(self) -> int | None:
         """The size to shrink the image to, if it is to be shrunk. Raises StegoError if the size
         isn't a usable number."""
-        if not (self.sturdy.get() and self.shrink.get()):
+        if not (self._mode == "sturdy" and self.shrink.get()):
             return None
         return notes.parse_fit(self.fit.get())
 
@@ -728,18 +742,34 @@ class HidePage(_Page):
             self.refresh_cover()
         self._lock_changed()
 
+    def _survives_changed(self) -> None:
+        if self.shrink.get():  # shrinking first is only done for a message that survives re-saving
+            self.refresh_cover()
+        self._lock_changed()
+
     def _lock_changed(self) -> None:
         self._show_group(self._passphrase_widgets, not self.for_key)
         self._show_group(self._key_widgets, self.for_key)
         self._show_group(self._sturdy_widgets, self.sturdy.get())
+        self._show_group(self._shrink_widgets, self._mode == "sturdy")
         self._describe_cover()
         self._update_size()
+
+    @property
+    def _mode(self) -> str:
+        """"normal", "sturdy" (survives re-saving) or the size it survives shrinking to."""
+        return self.survives.get() if self.sturdy.get() else "normal"
+
+    @property
+    def _survives(self) -> int | None:
+        """The size the message is to survive shrinking to, if any."""
+        return None if self._mode in ("normal", "sturdy") else int(self._mode)
 
     @property
     def _limit(self) -> int | None:
         if self._cover is None:
             return None
-        return self._cover.limits[self.for_key, self.sturdy.get()]
+        return self._cover.limits[self.for_key, self._mode]
 
     def _describe_cover(self) -> None:
         if self._cover is None:
@@ -749,10 +779,14 @@ class HidePage(_Page):
         cover, color = self._cover, ""
         if not self.sturdy.get():
             lines = [f"{cover.kind} image. It can safely hide up to {self._limit:,} bytes."]
-        elif cover.sturdy_problem:
-            lines, color = [f"{cover.kind} image. Sturdy mode can't be used: {cover.sturdy_problem}"], _ERROR
+        elif problem := cover.problems[self._mode]:
+            what = "Sturdy mode" if self._survives is None else f"Surviving shrinking to {self._survives:,} pixels"
+            lines, color = [f"{cover.kind} image. {what} can't be used: {problem}"], _ERROR
         else:
             lines = [f"{cover.kind} image. In sturdy mode it can hide up to {self._limit:,} bytes."]
+            if self._survives is not None:
+                lines[0] = (f"{cover.kind} image. Surviving shrinking to {self._survives:,} pixels, it can "
+                            f"hide up to {self._limit:,} bytes. {notes.SHRINKING_LIMIT_NOTE}")
             if cover.shrinking:
                 lines[0] += f" {cover.shrinking}"
             elif cover.fit is not None:
@@ -788,6 +822,7 @@ class HidePage(_Page):
     def hide_message(self) -> None:
         message = self._message_bytes()
         passphrase, recipient, sturdy = self.passphrase.get(), None, self.sturdy.get()
+        survives = self._survives
         try:
             cover = Path(self.cover.get().strip())
             if not cover.name:
@@ -799,7 +834,7 @@ class HidePage(_Page):
                 if not self.recipient.get().strip():
                     raise StegoError("Paste the public key of the person the message is for.")
                 recipient = keys.parse_public(self.recipient.get())
-            core.check_fits(carrier, message, for_key=self.for_key, sturdy=sturdy)
+            core.check_fits(carrier, message, for_key=self.for_key, sturdy=sturdy, survives=survives)
             if not self.for_key:
                 notes.check_passphrase(passphrase, self.repeat.get())
         except (StegoError, OSError) as error:
@@ -825,9 +860,10 @@ class HidePage(_Page):
             return
 
         def hide(report):
+            options = {"sturdy": sturdy, "survives": survives, "progress": report}
             if recipient is not None:
-                return core.hide_for(carrier, message, recipient, sturdy=sturdy, progress=report)
-            return core.hide(carrier, message, passphrase, params=self.app.params, sturdy=sturdy, progress=report)
+                return core.hide_for(carrier, message, recipient, **options)
+            return core.hide(carrier, message, passphrase, params=self.app.params, **options)
 
         def work(report):
             # The detection tests run on the original and the result before it is saved.
@@ -844,7 +880,7 @@ class HidePage(_Page):
                 summary = f"{shrunk} {summary}"
             if recipient is not None:
                 summary += " Only the owner of the private key for that public key can read it."
-            after = notes.AFTER_HIDING_STURDY if sturdy else notes.AFTER_HIDING
+            after = notes.after_hiding(result)
             notable = any(change.notable for change in changes)
             self.set_status(f"{summary} {notes.result_check(changes)}\n\n{after}", success=not notable, caution=notable)
 

@@ -54,7 +54,7 @@ How it works, so you can extend it for a change you're checking:
 
 - Buttons are pressed with the widgets' own `invoke()`; fields are set through their variables
   (`hide_page.passphrase.set(...)`) or `Text.insert`. Useful handles: `app.hide_page`
-  (`cover`, `message`, `passphrase`, `repeat`, `lock`, `recipient`, `sturdy`, `shrink`, `fit`,
+  (`cover`, `message`, `passphrase`, `repeat`, `lock`, `recipient`, `sturdy`, `survives` ("sturdy" or "640"/"960"/"1280", then call `_survives_changed()`), `shrink`, `fit`,
   `hide_button`, `cover_info`, `size`), `app.read_page` (`image`, `unlock`, `key_file`,
   `passphrase`, `read_button`, `message`, `save_button`), `app.keys_page` (`passphrase`,
   `repeat`, `make_button`, `public`, `copy_button`, `show_button`), `app.check_page` (`image`,

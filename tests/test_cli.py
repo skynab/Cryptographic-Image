@@ -10,7 +10,7 @@ import pytest
 
 from PIL import Image
 
-from images import natural_like, photo_like
+from images import camera_like, natural_like, photo_like
 from stego.cli import main
 
 PASS = "correct horse battery staple"
@@ -325,6 +325,40 @@ def test_sturdy_problems_are_reported_before_asking_for_a_passphrase(tmp_path, t
     assert main(["embed", str(tmp_path / "web.jpg"), "-o", str(tmp_path / "out.jpg"), "-m", "hi", "--sturdy"]) == 1
     assert "compressed too strongly" in capsys.readouterr().err
     assert not (tmp_path / "out.jpg").exists()
+
+
+def test_embed_that_survives_shrinking(tmp_path, type_passphrases, capsys):
+    photo = tmp_path / "photo.jpg"
+    camera_like((1000, 750), seed=3).save(photo, quality=92)
+    out = tmp_path / "out.jpg"
+    type_passphrases(PASS, PASS)
+    assert main(["embed", str(photo), "-o", str(out), "-m", "Meet at the café at 9.", "--survives-shrinking", "640"]) == 0
+    output = capsys.readouterr().out
+    assert "in sturdy mode, to survive shrinking to 640 pixels" in output
+    assert "shrunk to as small as 640 pixels" in output
+
+    with Image.open(out) as image:
+        image.resize((700, 525), Image.BILINEAR).save(tmp_path / "app.jpg", quality=70)
+    type_passphrases(PASS)
+    assert main(["extract", str(tmp_path / "app.jpg")]) == 0
+    assert capsys.readouterr().out == "Meet at the café at 9.\n"
+
+
+def test_capacity_lists_each_size_it_can_survive_shrinking_to(tmp_path, capsys):
+    camera_like((1000, 750), seed=3).save(tmp_path / "photo.jpg", quality=92)
+    assert main(["capacity", str(tmp_path / "photo.jpg")]) == 0
+    output = capsys.readouterr().out
+    assert "Surviving shrinking to 640 pixels too (--survives-shrinking 640), up to 133 bytes" in output
+    assert "(--survives-shrinking 960), up to" in output
+    assert "Surviving shrinking to 1,280 pixels (--survives-shrinking 1280) can't be used: This image is smaller" in output
+    assert "fine texture" in output
+
+
+def test_only_the_sizes_it_knows_can_be_picked(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        main(["embed", "a.jpg", "-o", "b.jpg", "--survives-shrinking", "800"])
+    error = capsys.readouterr().err
+    assert "invalid choice" in error and "800" in error and "1280" in error
 
 
 def test_any_message_can_be_redirected_to_a_file(cover, tmp_path, type_passphrases, monkeypatch, capsys):

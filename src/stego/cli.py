@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from stego import core, detect, keys, notes
+from stego import core, detect, keys, notes, shrinking
 from stego.carriers import open_carrier
 from stego.errors import StegoError
 
@@ -47,6 +47,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Hide it so that it survives the image being re-saved at JPEG quality 70 or more, as "
         "many apps do (but not resizing or cropping). Holds less, changes the image more, and is "
         "easier for detection software to notice. Reading needs no option.",
+    )
+    emb.add_argument(
+        "--survives-shrinking",
+        metavar="PIXELS",
+        type=int,
+        choices=shrinking.SIZES,
+        help="Sturdy mode that also survives the image being shrunk to as small as this many pixels "
+        f"on its longer side ({', '.join(map(str, shrinking.SIZES))}), as most apps shrink large "
+        "photos, as well as re-saved. Implies --sturdy. Holds less again; photos with fine texture "
+        "need a stronger change and hold less still. Not cropping. Reading needs no option.",
     )
     emb.add_argument(
         "--fit",
@@ -175,6 +185,17 @@ def _capacity(args: argparse.Namespace) -> int:
             f"{core.safe_capacity(carrier, sturdy=True):,} bytes "
             f"({core.safe_capacity(carrier, for_key=True, sturdy=True):,} for a public key)."
         )
+    for size in reversed(shrinking.SIZES):
+        if problem := core.sturdy_problem(carrier, size):
+            option = f"--survives-shrinking {size}"
+            print(f"Surviving shrinking to {size:,} pixels ({option}) can't be used: {problem}")
+        else:
+            print(
+                f"Surviving shrinking to {size:,} pixels too (--survives-shrinking {size}), up to "
+                f"{core.safe_capacity(carrier, survives=size):,} bytes "
+                f"({core.safe_capacity(carrier, for_key=True, survives=size):,} for a public key)."
+            )
+    print(notes.SHRINKING_LIMIT_NOTE)
     print(notes.COMPRESSION_NOTE)
     _print_warnings(carrier)
     return 0
@@ -182,7 +203,9 @@ def _capacity(args: argparse.Namespace) -> int:
 
 def _embed(args: argparse.Namespace) -> int:
     output = Path(args.output)
-    if args.fit is not None and not args.sturdy:
+    survives = args.survives_shrinking
+    sturdy = args.sturdy or survives is not None
+    if args.fit is not None and not sturdy:
         raise StegoError(
             "--fit is for sturdy mode (add --sturdy): a message hidden the normal way doesn't survive "
             "an app re-saving the image anyway, whatever its size."
@@ -195,7 +218,7 @@ def _embed(args: argparse.Namespace) -> int:
     if not message:
         raise StegoError("The message is empty.")
     # Before asking for the passphrase, and the warnings too, so there's a chance to pick another image.
-    core.check_fits(carrier, message, for_key=recipient is not None, sturdy=args.sturdy)
+    core.check_fits(carrier, message, for_key=recipient is not None, sturdy=sturdy, survives=survives)
     if summary := notes.shrink_summary(carrier):
         print(summary)
     _print_warnings(carrier)
@@ -204,8 +227,10 @@ def _embed(args: argparse.Namespace) -> int:
 
     def hide(report):
         if recipient is not None:
-            return core.hide_for(carrier, message, recipient, sturdy=args.sturdy, progress=report)
-        return core.hide(carrier, message, passphrase, sturdy=args.sturdy, progress=report)
+            return core.hide_for(
+                carrier, message, recipient, sturdy=sturdy, survives=survives, progress=report
+            )
+        return core.hide(carrier, message, passphrase, sturdy=sturdy, survives=survives, progress=report)
 
     progress = _ProgressLine()
     try:
@@ -219,7 +244,7 @@ def _embed(args: argparse.Namespace) -> int:
     print(notes.hiding_summary(len(message), output, result, carrier))
     if changes is not None:
         print(notes.result_check(changes))
-    print(notes.AFTER_HIDING_STURDY if args.sturdy else notes.AFTER_HIDING)
+    print(notes.after_hiding(result))
     return 0
 
 

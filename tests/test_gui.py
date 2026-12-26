@@ -14,7 +14,7 @@ tk = pytest.importorskip("tkinter")
 import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
 
-from images import natural_like, photo_like  # noqa: E402
+from images import camera_like, natural_like, photo_like  # noqa: E402
 from stego import core, gui  # noqa: E402
 from stego.carriers import open_carrier  # noqa: E402
 
@@ -335,6 +335,49 @@ def test_sturdy_mode_can_shrink_the_image_first(app, tmp_path, monkeypatch, fast
     page.sturdy_check.invoke()  # shrinking only happens in sturdy mode
     info = page.cover_info.cget("text")
     assert "It can safely hide up to" in info and "shrunk" not in info
+
+
+def test_sturdy_mode_can_survive_shrinking(app, tmp_path, monkeypatch, fast_kdf):
+    photo = tmp_path / "photo.jpg"
+    camera_like((1600, 1200), seed=4).save(photo, quality=92)
+    page = fill_hide_page(app, monkeypatch, photo)
+    page.sturdy_check.invoke()
+    assert page.survives.get() == "sturdy"  # survives re-saving, as before
+    assert all(widget.winfo_manager() == "grid" for widget in page._shrink_widgets)
+    page.survives.set("960")
+    page._survives_changed()
+    info = page.cover_info.cget("text")
+    assert "Surviving shrinking to 960 pixels, it can hide up to 382 bytes" in info
+    assert "fine texture" in info
+    assert all(widget.winfo_manager() == "" for widget in page._shrink_widgets)  # the app shrinks it
+    page._update_size()
+    assert page.size.cget("text") == "48 of 382 bytes"
+
+    out = tmp_path / "out.jpg"
+    choose(monkeypatch, out)
+    page.hide_button.invoke()
+    finish(app, timeout=60)
+    assert "to survive shrinking to 960 pixels" in status(page)
+    assert "as small as 960 pixels" in status(page)
+    with Image.open(out) as image:
+        image.resize((1000, 750), Image.BOX).save(tmp_path / "app.jpg", quality=70)
+    assert core.reveal(open_carrier(tmp_path / "app.jpg"), PASS, params=fast_kdf) == MESSAGE.encode()
+
+
+def test_surviving_shrinking_says_when_the_photo_is_too_small(app, tmp_path, monkeypatch):
+    photo = tmp_path / "photo.jpg"
+    camera_like((1000, 750), seed=4).save(photo, quality=92)
+    page = fill_hide_page(app, monkeypatch, photo)
+    page.sturdy_check.invoke()
+    page.survives.set("1280")
+    page._survives_changed()
+    assert "smaller than 1,280 pixels" in page.cover_info.cget("text")
+    monkeypatch.setattr(gui.filedialog, "asksaveasfilename", lambda **_: pytest.fail("asked where to save"))
+    page.hide_button.invoke()
+    assert "smaller than 1,280 pixels" in status(page)
+    page.survives.set("960")
+    page._survives_changed()
+    assert "it can hide up to" in page.cover_info.cget("text")
 
 
 def test_hiding_shows_how_far_along_it_is(app, cover, tmp_path, monkeypatch, fast_kdf):
