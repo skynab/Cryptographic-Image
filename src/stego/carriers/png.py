@@ -176,6 +176,23 @@ class PngCarrier:
         colors = self._grid[..., : self._colors]
         return colors[..., 0].copy() if self._colors == 1 else colors.copy()
 
+    def add_luma(self, change: np.ndarray, rng: np.random.Generator) -> None:
+        """Add ``change`` (height, width) to red, green and blue alike, which changes the
+        brightness by that and leaves the colors as they were, rounding at random as
+        ``change_luma`` does."""
+        colors = self._grid[..., : self._colors].astype(np.float32) + change[..., None]
+        rounded = np.floor(colors + rng.random(colors.shape, dtype=np.float32))
+        self._grid[..., : self._colors] = np.clip(rounded, 0, 255).astype(np.uint8)
+
+    def checkpoint(self) -> object:
+        return self._array.copy()
+
+    def restore(self, checkpoint: object) -> None:
+        np.copyto(self._array, checkpoint)
+
+    def changed_since(self, checkpoint: object) -> int:
+        return int(np.count_nonzero(self._array != checkpoint))
+
 
 def _busy_pixels(color: np.ndarray, visible: np.ndarray) -> np.ndarray:
     """Flat indices of the pixels hiding layout 1 used: the busier half of the visible "white squares".

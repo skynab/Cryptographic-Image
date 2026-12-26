@@ -25,7 +25,9 @@ from the recipient's public key and the first region holds the one-time key and 
 Images made with layout 1 (before syndrome-trellis codes) are still read: ``stego.legacy``.
 
 Sturdy mode (``sturdy=True``) hides the same packed bytes in a coarser way that survives the image
-being re-saved: ``stego.sturdy``. Reading tries normal mode first, then sturdy mode.
+being re-saved: ``stego.sturdy``. With ``survives=`` one of ``shrinking.SIZES``, it also survives
+being shrunk to as small as that: sturdy layout 2, ``stego.shrinking``. Reading tries normal mode
+first, then sturdy layout 1, then sturdy layout 2.
 """
 
 from __future__ import annotations
@@ -35,7 +37,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from stego import legacy, stc
+from stego import legacy, shrinking, stc
 from stego import sturdy as sturdy_mode
 from stego.carriers import Carrier
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
@@ -78,14 +80,22 @@ class HideResult:
     hidden_bytes: int  # bytes written into the image, after compression and encryption
     values_changed: int  # spots whose value actually had to change
     sturdy: bool = False  # hidden in sturdy mode, where values change by more than one
+    survives: int | None = None  # the size it survives being shrunk to (sturdy layout 2)
+    step: int | None = None  # how strong sturdy layout 2's change had to be (``shrinking.STEPS``)
 
 
-def safe_capacity(carrier: Carrier, *, for_key: bool = False, sturdy: bool = False) -> int:
+def safe_capacity(
+    carrier: Carrier, *, for_key: bool = False, sturdy: bool = False, survives: int | None = None
+) -> int:
     """The largest message (after compression) that fits within the carrier's safe limit,
     hidden with a passphrase, or for a public key if ``for_key`` (16 bytes less). With ``sturdy``,
-    the limit for sturdy mode (0 if it can't be used, ``sturdy_problem`` says why)."""
+    the limit for sturdy mode (0 if it can't be used, ``sturdy_problem`` says why); with
+    ``survives`` too, for a sturdy message that survives shrinking to that size (a photo that
+    needs a stronger change holds less, which hiding then says)."""
+    prefix = KEY_PREFIX_SIZE if for_key else PREFIX_SIZE
+    if survives is not None:
+        return shrinking.capacity(carrier, survives, prefix_size=prefix, tag_size=TAG_SIZE)
     if sturdy:
-        prefix = KEY_PREFIX_SIZE if for_key else PREFIX_SIZE
         return sturdy_mode.capacity(carrier, prefix_size=prefix, tag_size=TAG_SIZE)
     prefix, overhead = (KEY_PREFIX_SIZE, KEY_OVERHEAD) if for_key else (PREFIX_SIZE, OVERHEAD)
     by_safety = int(carrier.usable_count * carrier.safe_rate) // 8
@@ -97,16 +107,27 @@ def safe_capacity(carrier: Carrier, *, for_key: bool = False, sturdy: bool = Fal
     return max(0, min(by_safety, by_room) - overhead)
 
 
-def sturdy_problem(carrier: Carrier) -> str | None:
-    """Why sturdy mode can't be used with this image, if it can't."""
+def sturdy_problem(carrier: Carrier, survives: int | None = None) -> str | None:
+    """Why sturdy mode (that survives shrinking to ``survives``, if given) can't be used with this
+    image, if it can't."""
+    if survives is not None:
+        return shrinking.problem(carrier, survives)
     return sturdy_mode.problem(carrier)
 
 
-def check_fits(carrier: Carrier, message: bytes, *, for_key: bool = False, sturdy: bool = False) -> None:
-    if sturdy and (reason := sturdy_problem(carrier)):
+def check_fits(
+    carrier: Carrier,
+    message: bytes,
+    *,
+    for_key: bool = False,
+    sturdy: bool = False,
+    survives: int | None = None,
+) -> None:
+    sturdy = sturdy or survives is not None
+    if sturdy and (reason := sturdy_problem(carrier, survives)):
         raise UnsupportedImageError(reason)
     needed = packed_size(message, for_key=for_key) - (KEY_OVERHEAD if for_key else OVERHEAD)
-    limit = safe_capacity(carrier, for_key=for_key, sturdy=sturdy)
+    limit = safe_capacity(carrier, for_key=for_key, sturdy=sturdy, survives=survives)
     if sturdy and needed > limit:
         raise CapacityError(
             f"This message is too big for sturdy mode in this image. After compression it needs "
@@ -129,13 +150,15 @@ def hide(
     params: KdfParams = DEFAULT_KDF,
     rng: np.random.Generator | None = None,
     sturdy: bool = False,
+    survives: int | None = None,
     progress: Report = nothing,
 ) -> HideResult:
-    """Hide ``message`` with ``passphrase``. ``progress`` hears how far along it is (0 to 1)."""
-    check_fits(carrier, message, sturdy=sturdy)
+    """Hide ``message`` with ``passphrase``. ``progress`` hears how far along it is (0 to 1).
+    With ``survives``, in sturdy mode so that it survives shrinking to that size too."""
+    check_fits(carrier, message, sturdy=sturdy, survives=survives)
     packed = pack(message, passphrase, params=params)
     position_key = derive_position_key(passphrase, params)
-    return _hide(carrier, packed, position_key, PREFIX_SIZE, rng, sturdy, progress)
+    return _hide(carrier, packed, position_key, PREFIX_SIZE, rng, sturdy, progress, survives)
 
 
 def hide_for(
@@ -145,12 +168,14 @@ def hide_for(
     *,
     rng: np.random.Generator | None = None,
     sturdy: bool = False,
+    survives: int | None = None,
     progress: Report = nothing,
 ) -> HideResult:
     """Hide ``message`` for whoever holds the private key of the public key ``recipient``."""
-    check_fits(carrier, message, for_key=True, sturdy=sturdy)
+    check_fits(carrier, message, for_key=True, sturdy=sturdy, survives=survives)
     packed = pack_for(message, recipient)
-    return _hide(carrier, packed, key_position_key(recipient), KEY_PREFIX_SIZE, rng, sturdy, progress)
+    key = key_position_key(recipient)
+    return _hide(carrier, packed, key, KEY_PREFIX_SIZE, rng, sturdy, progress, survives)
 
 
 def _hide(
@@ -161,9 +186,15 @@ def _hide(
     rng,
     sturdy: bool = False,
     progress: Report = nothing,
+    survives: int | None = None,
 ) -> HideResult:
     progress(0.02)  # encrypted; the shares below come from timing large photos
     rng = rng or np.random.default_rng()
+    if survives is not None:
+        changed, step = shrinking.hide(
+            carrier, packed, position_key, prefix_size, survives, rng, part(progress, 0.02, 1)
+        )
+        return HideResult(len(packed), changed, sturdy=True, survives=survives, step=step)
     if sturdy:
         changed = sturdy_mode.hide(carrier, packed, position_key, prefix_size, rng, part(progress, 0.02, 1))
         return HideResult(hidden_bytes=len(packed), values_changed=changed, sturdy=True)
@@ -202,7 +233,7 @@ def reveal(carrier: Carrier, passphrase: str, *, params: KdfParams = DEFAULT_KDF
     except NotFoundError:
         pass
     # Sturdy mode, made for another passphrase, or not hiding anything at all.
-    return sturdy_mode.reveal(
+    return _reveal_sturdy(
         carrier, position_key, PREFIX_SIZE, lambda read: unpack_from(read, passphrase, params=params)
     )
 
@@ -216,9 +247,18 @@ def reveal_with(carrier: Carrier, private_key: X25519PrivateKey) -> bytes:
         return unpack_with(reader.read, private_key)
     except NotFoundError:
         pass
-    return sturdy_mode.reveal(
+    return _reveal_sturdy(
         carrier, key_position_key(public), KEY_PREFIX_SIZE, lambda read: unpack_with(read, private_key)
     )
+
+
+def _reveal_sturdy(carrier: Carrier, position_key: bytes, prefix_size: int, open_message) -> bytes:
+    """Sturdy layout 1, then sturdy layout 2."""
+    try:
+        return sturdy_mode.reveal(carrier, position_key, prefix_size, open_message)
+    except NotFoundError:
+        pass
+    return shrinking.reveal(carrier, position_key, prefix_size, open_message)
 
 
 @dataclass(frozen=True)

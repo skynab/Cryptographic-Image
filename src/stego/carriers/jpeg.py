@@ -21,7 +21,8 @@ and the index that points to it (MPF) is updated for the main image's new size.
 
 Sturdy mode (``stego.sturdy``) changes only the brightness channel's 9 coarsest values after DC,
 by more than one, and needs the picture decoded: libjpeg's decoding (through Pillow) as long as
-nothing has changed, this module's own after that.
+nothing has changed, this module's own after that. Sturdy layout 2 (``stego.shrinking``) adds a
+smooth change to the brightness channel, DC included (``add_luma``).
 """
 
 from __future__ import annotations
@@ -49,6 +50,7 @@ _STANDALONE = {0x01, *range(0xD0, 0xD8)}  # markers without a length field
 _METADATA = {*range(0xE0, 0xF0), 0xFE}  # APP0-APP15 and COM
 _COLOR_INFO = {0xE0, 0xEE}  # JFIF and Adobe segments, which say how to read the colors
 _LARGEST_AC = 1023  # the most an 8-bit baseline JPEG's AC values can hold
+_NEGLIGIBLE = 0.05  # a share of a step too small to round to a change (``add_luma``)
 
 _PROGRESSIVE_NOTE = (
     "This JPEG is progressive. The result will be a standard (baseline) JPEG: the picture is "
@@ -233,6 +235,34 @@ class JpegCarrier:
         luma[rows, columns, us, vs] = after
         self._luma_changed = True
         return after != before
+
+    def add_luma(self, change: np.ndarray, rng: np.random.Generator) -> None:
+        """Add ``change`` (height, width) to the brightness: its DCT values, in steps of the
+        brightness channel's table, are added to the stored ones. A change is rounded to whole
+        steps at random, up with the chance its fraction gives (as ``PngCarrier.change_luma``
+        does), so that nothing is lost on average; values that would change by less than
+        ``_NEGLIGIBLE`` of a step are left as they are, so the fine detail stays untouched."""
+        luma = self._planes()[0]
+        rows, columns = luma.shape[:2]
+        padded = np.zeros((rows * 8, columns * 8), dtype=np.float32)
+        height, width = self.size
+        padded[:height, :width] = change
+        steps = dct.to_blocks(padded) / self._tables()[0]
+        moved = np.abs(steps) >= _NEGLIGIBLE
+        rounded = np.floor(steps[moved] + rng.random(int(moved.sum()), dtype=np.float32))
+        luma[moved] = np.clip(luma[moved] + rounded, -_LARGEST_AC, _LARGEST_AC).astype(np.int16)
+        self._luma_changed = True
+
+    def checkpoint(self) -> object:
+        return self._coefficients.copy(), self._luma_changed
+
+    def restore(self, checkpoint: object) -> None:
+        coefficients, luma_changed = checkpoint
+        np.copyto(self._coefficients, coefficients)
+        self._luma_changed = luma_changed
+
+    def changed_since(self, checkpoint: object) -> int:
+        return int(np.count_nonzero(self._coefficients != checkpoint[0]))
 
     def save(self, path: str | PathLike) -> None:
         offset = 0

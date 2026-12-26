@@ -10,7 +10,9 @@ hiding layout 1 used, so images made with it can still be read (``stego.legacy``
 
 Sturdy mode (``stego.sturdy``) works on the picture as decoded instead: ``rgb`` gives it,
 ``luma_blocks`` the brightness of some of its 8x8 blocks, and ``change_luma`` changes the
-brightness's DCT values.
+brightness's DCT values. Sturdy layout 2 (``stego.shrinking``) adds a smooth change to the
+brightness of the whole picture (``add_luma``), and tries more than one: ``checkpoint`` and
+``restore`` take a change back, and ``changed_since`` counts the values a change touched.
 
 For sturdy mode, an image can be shrunk as it is opened (``open_carrier(path, fit=...)``), since many
 apps shrink large photos, which erases a sturdy message. ``shrunk_from`` then gives its size before.
@@ -90,6 +92,21 @@ class Carrier(Protocol):
 
     def rgb(self) -> np.ndarray:
         """The picture as it would be decoded now: (height, width, 3) or (height, width) uint8."""
+        ...
+
+    def add_luma(self, change: np.ndarray, rng: np.random.Generator) -> None:
+        """Add ``change`` (height, width), float32, to the picture's brightness, about: the colors
+        stay as they were."""
+        ...
+
+    def checkpoint(self) -> object:
+        """The carrier's values as they are now, for ``restore`` and ``changed_since``."""
+        ...
+
+    def restore(self, checkpoint: object) -> None: ...
+
+    def changed_since(self, checkpoint: object) -> int:
+        """How many stored values differ from the checkpoint's."""
         ...
 
     def save(self, path: str | PathLike) -> None: ...

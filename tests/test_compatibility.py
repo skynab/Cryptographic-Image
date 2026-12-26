@@ -13,6 +13,10 @@ format version and keep reading the old one.
 - sample_sturdy_v1.jpg: sturdy layout 1 (``stego.sturdy``), made by step 8d.
   sample_sturdy_v1_resaved.jpg is the same image as an app might pass it on: turned by 90 degrees
   and re-saved by Pillow at quality 75. sample_key_sturdy_v1.jpg: sturdy mode for sample.key.
+- sample_sturdy_v2_*.jpg: sturdy layout 2 (``stego.shrinking``), made by step 10b, one for each size
+  it survives shrinking to (640, 960, 1280). sample_sturdy_v2_960_shrunk.jpg is the 960 one as an
+  app might pass it on: turned by 90 degrees, shrunk from 1200 to 1000 pixels (bilinear) and
+  re-saved by Pillow at quality 75. sample_key_sturdy_v2_640.jpg: the same for sample.key.
 
 All use version 1 of the encrypted format (``stego.crypto``), and the key file version 1 of its
 format (``stego.keys``).
@@ -80,3 +84,24 @@ def test_saved_sturdy_key_sample_still_decodes():
     private_key = keys.load(DATA / "sample.key", PASSPHRASE)
     carrier = open_carrier(DATA / "sample_key_sturdy_v1.jpg")
     assert core.reveal_with(carrier, private_key) == "Key sturdy sample: the café at 9.".encode()
+
+
+SHRINKING_SAMPLES = [
+    "sample_sturdy_v2_640.jpg",
+    "sample_sturdy_v2_960.jpg",
+    "sample_sturdy_v2_960_shrunk.jpg",
+    "sample_sturdy_v2_1280.jpg",
+]
+
+
+@pytest.mark.parametrize("name", SHRINKING_SAMPLES)
+def test_saved_shrinking_sample_still_decodes(name):
+    assert core.reveal(open_carrier(DATA / name), PASSPHRASE) == "Shrinking sample: meet at the café at 9.".encode()
+    with pytest.raises(NotFoundError):
+        core.reveal(open_carrier(DATA / name), "not the sample passphrase")
+
+
+def test_saved_shrinking_key_sample_still_decodes():
+    private_key = keys.load(DATA / "sample.key", PASSPHRASE)
+    carrier = open_carrier(DATA / "sample_key_sturdy_v2_640.jpg")
+    assert core.reveal_with(carrier, private_key) == "Key shrinking sample: the café at 9.".encode()
