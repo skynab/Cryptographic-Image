@@ -126,3 +126,12 @@ with cruder methods:
 ```powershell
 .venv\Scripts\python tools\evaluate.py photo.jpg
 ```
+
+To test the tool against a modern detector (research features and a trained classifier),
+on a folder of untouched grayscale photos such as the BOSSbase research set (a separate
+download), then report how often the detector tells changed photos from untouched ones:
+
+```powershell
+.venv\Scripts\python -I tools\modern_detector.py build --images <folder> --out <work folder> --count 1000
+.venv\Scripts\python -I tools\modern_detector.py report --out <work folder>
+```

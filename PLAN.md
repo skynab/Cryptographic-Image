@@ -680,23 +680,58 @@ elsewhere. Ground rules:
     the file alone.
   - **Window height:** a sturdy result's report is now a sentence longer; with a
     short file path the page wants about 960 pixels in sturdy mode.
-- [ ] **9f. A modern detector, as a developer tool.** Step 8a's cost functions were
+- [x] **9f. A modern detector, as a developer tool.** Step 8a's cost functions were
   designed against machine-learning detectors, which this project couldn't run.
-  This step runs one:
-  - Features: SPAM (Pevný, Bas & Fridrich, 2010) for PNG and DCTR (Holub &
-    Fridrich, 2015) for JPEG. Classifier: the ensemble of Fisher linear
-    discriminants used in research (Kodovský, Fridrich & Holub, 2012). All short
-    in numpy.
-  - Trained on thousands of 512 × 512 crops of untouched photos and the same crops
-    with messages at 2%, 1% and 0.5% of usable values. Reported as the usual error
-    rate (the average of misses and false alarms; 50% is guessing), for this tool,
-    layout 1 and the crude controls, as in the earlier tables.
-  - This answers whether the 2% safe limit holds against a modern detector.
-  - Stays in `tools/`: a detector trained on one set of photos raises false alarms
-    on other cameras' photos, so `stego check` would mislead. Deep-learning
-    detectors (SRNet and the like) need PyTorch and a GPU and are out of scope.
-  - Needs a source of photos, own or a public research set (BOSSbase, ALASKA2), to
-    be decided at that step.
+  This step runs one. Done in `tools/steganalysis.py` (the detector) and
+  `tools/modern_detector.py` (the experiment), tested in `tests/test_steganalysis.py`:
+  - **Features:** SPAM (Pevný, Bas & Fridrich, 2010; 686 numbers) for PNGs, DCTR
+    (Holub & Fridrich, 2015; 8000) for JPEGs. **Classifier:** the ensemble of Fisher
+    linear discriminants used in research (Kodovský, Fridrich & Holub, 2012): 51
+    learners on random subsets of the features and bootstrap samples, the subset
+    size chosen by out-of-bag error, and at most the number of training pairs. All
+    in numpy; DCTR takes 0.7 s per 512 × 512 image.
+  - **Photos:** 1,000 of BOSSbase 1.01's 10,000 (the research set: grayscale, 512 ×
+    512, never compressed; downloaded from Binghamton University's lab, 1.7 GB),
+    each as a PNG and as JPEGs at quality 75 (the research standard) and 95 (closer
+    to a camera's). Each photo with each method and size; 2 hours to build on 3
+    processes, 20 minutes to train and test.
+  - **Measured** as the detection error P_E (the average of false alarms and misses
+    at the best threshold; 0.5 is guessing), trained on 500 photos and tested on the
+    other 500, over 5 random halvings (spread ±0.001 to ±0.010). Sizes are hidden
+    bits per usable value (per pixel, per non-zero AC value); this tool's larger
+    sizes were made by raising its limit for the experiment.
+
+    | Method and size | JPEG q75 | JPEG q95 | PNG |
+    |---|---|---|---|
+    | This tool, 0.5% | 0.485 | 0.494 | 0.493 |
+    | This tool, 1% | 0.483 | 0.490 | 0.490 |
+    | **This tool, 2% (the safe limit)** | **0.481** | **0.490** | **0.489** |
+    | This tool, 5% | 0.465 | 0.485 | 0.475 |
+    | This tool, 10% | 0.418 | 0.468 | 0.453 |
+    | This tool, 20% | 0.304 | 0.402 | 0.393 |
+    | Layout 1 (step 7), 2% | 0.360 | 0.426 | 0.473 |
+    | Plain (steps 4/5), 2% | 0.188 | 0.203 | 0.342 |
+    | Lowest bits overwritten, 2% | | | 0.346 |
+    | Plain, 10% (shows the detector works) | 0.003 | 0.004 | 0.184 |
+
+    At quality 75 many BOSSbase photos are so smooth that even the smallest message
+    (54 bytes of overhead) is more than these shares: the messages averaged 1.6%,
+    1.7% and 2.3% instead of 0.5%, 1% and 2%. This tool refuses such photos, so the
+    real figures are, if anything, closer to 0.5.
+  - **The 2% safe limit holds** against this detector: at it, the detector does
+    barely better than guessing in every format, while cruder methods of the same
+    size are caught (P_E 0.19 to 0.35), and this tool's step 7 layout noticeably
+    more often than now (0.36 against 0.48 at quality 75). Step 8a's cost functions
+    are what makes the difference. The limit stays at 2%: the detector is far from
+    the strongest there is (below), and 5% already starts to show at quality 75.
+  - **What this doesn't show:** stronger detectors would do better. More training
+    photos (research uses 5,000 or more) sharpen this one; SRM (34,671 features)
+    beats SPAM for pixels, GFR beats DCTR for JPEGs; deep-learning detectors (SRNet
+    and the like) beat both, but need PyTorch and a GPU and are out of scope. Color
+    photos also give a detector more to work with than BOSSbase's grayscale ones.
+  - **Stays in `tools/`:** a detector trained on one set of photos raises false
+    alarms on other cameras' photos, so `stego check` would mislead.
+  - The BOSSbase images and the photos made from them were deleted afterwards.
 
 ## Commands
 
