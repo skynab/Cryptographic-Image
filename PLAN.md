@@ -788,39 +788,103 @@ be redone properly in 10a):
   12 MP photo, with a PSNR of about 43 dB and the largest change 10 to 12 levels.
   That is much more change than today's sturdy mode (56–68 dB for 200 bytes), all at
   once over the whole photo. Costs that keep changes out of flat areas such as sky
-  are still to do.
+  are still to do. (10a measured these properly, and chose differently: see there.)
 
-- [ ] **10a. Choose the method and its numbers (a developer tool).** A script in
-  `tools/` that hides with candidate settings, runs each result through a set of
-  app pipelines, and reports wrong bits, PSNR and pictures of the change. Nothing
-  shipped changes yet.
-  - **Pipelines:** Pillow's Lanczos, bicubic, bilinear, box and nearest; JPEG
-    decoding that shrinks by 1/2, 1/4 or 1/8 (Pillow's `draft`, as some apps use);
-    sizes from the one picked up to 2.5 times it, and one in between that isn't a
-    round number; quality 60 to 90, with and without halved color resolution;
-    shrinking and re-saving twice (a photo forwarded on); turning, as now.
-  - **Settings to choose:** how many values per bit and which frequencies, the
-    lattice step, costs (which values change, as UERD does for normal mode), how
-    many correction passes (enlarging, rounding and clipping each leave a little),
-    and the error-correction strength that keeps a margin over the worst pipeline.
-  - **Checked by eye:** pictures of the change, and the result on screen at 100%,
-    on photos with sky and skin. If the change can be seen, a larger size picked or
-    a shorter message has to be the answer, not a weaker change.
-  - **Result:** the settings, a table of capacity per size picked (expected: about
-    100 bytes at 640, a few hundred at 960, about 1 KB at 1280 for a 4:3 photo),
-    and how long hiding and reading take. These go in PLAN.md before 10b starts.
+- [x] **10a. Choose the method and its numbers (a developer tool).** Done in
+  `tools/survive_shrinking.py` (its parts tested in `tests/test_survive_shrinking.py`):
+  it hides random bits with given settings, runs the result through 28 app pipelines
+  and reports, for each, the share of wrong bits and how much of the error
+  correction's power the worst codeword needed, with PSNR, the largest change, the
+  change in the photo's flattest quarter, times and pictures. Its defaults are the
+  settings chosen. Nothing shipped changed.
+  - **Pipelines:** re-saving at quality 70 without shrinking; Pillow's Lanczos,
+    bicubic, bilinear, box and nearest to 1, 1.37, 1.6 and 2.5 times the size picked,
+    each re-saved at 70 with halved color resolution; bilinear at 1.37 times with
+    quality 60, 85, and 90 with full color resolution; JPEG decoding at a reduced size
+    (Pillow's `draft`) then bicubic; forwarded (bicubic to 1.6 times at 80, then
+    bilinear to the size at 70); turned, then box-shrunk. The result is first saved as
+    this tool saves (a JPEG with the photo's own tables).
+  - **The values: the pixels of a copy a quarter of the size picked** (160 pixels for
+    640), not the coarse DCT values of 8x8 blocks at the size picked. Both survived
+    about as well for the same change. But the blocks' edges, enlarged, showed in sky
+    at full capacity as a faint grid of 50-pixel squares, and decoding at a reduced
+    size, which rounds an odd size up by half a pixel, shifted a 2,779-pixel-wide
+    photo against the blocks enough to lose the message at 1280 even at the largest
+    step tried. The small copy's changes enlarge to soft bumps with no edges, and half
+    a pixel is an eighth of one of its pixels.
+  - **8 values per bit**, each scattered by the key. More values per bit lowered wrong
+    bits a little (with block values, the worst pipeline: 0.5 to 2.5% for one value, 0 to
+    1.4% for 16). The
+    total change depends only on how many bits are hidden, so a short message uses
+    only the bits it needs.
+  - **The change goes where the picture is busy.** The reader sees only each bit's
+    sum, so the change can be shared among its values in any way: by busyness at the
+    size picked (power 1, at most 4 times the photo's median), and less over clipped
+    colors. Shared evenly, 100 bytes in 640 left dark blotches in the haze above a
+    horizon in a 12 MP photo. Shared by busyness, none could be seen, the change in
+    the flattest quarter halved (2.0 to 1.0 levels there, less on other photos), and
+    PSNR fell by 1 dB. Power 2
+    lowered flat-area change a little more but made the largest change up to 27.
+  - **The step: 16 brightness levels, and larger where a photo needs it.** At 640
+    and full capacity on four photos, step 12 lost one photo's message and 14 left
+    one at 0.6 of the codeword's power, while 16 kept every pipeline at 0.2 or less
+    (the check before saving allows 0.5). On all ten photos at step 16, 9 of 10 pass
+    the check at 640, 7 at 960 and 5 at 1280: box shrinking and decoding at a reduced
+    size fold fine texture (granite, gravel, film grain) into the small copy, more so
+    at the larger sizes. Larger steps rescued every one: 24 for the one at 640, 20 to
+    24 at 960, 20 to 28 at 1280. So 10b should try steps 16, 20, 24, 28 and 32 and use
+    the smallest that passes the check before saving; the reader tries each.
+  - **The safe limit: 1/8 of the values at step 16, and less at larger steps**, so the
+    total change stays the same: bits times step squared at most that of step 16 at
+    1/8. A 4:3 photo then holds:
+
+    | Size picked | Step 16 | 20 | 24 | 28 | 32 |
+    |---|---|---|---|---|---|
+    | 640 | 133 B | 61 B | 22 B | 0 | 0 |
+    | 960 | 382 B | 221 B | 133 B | 80 B | 45 B |
+    | 1280 | 733 B | 445 B | 288 B | 193 B | 133 B |
+
+    (3:2 photos hold about 15% less.) Without that rule, a photo that needs step 24
+    at 1280 showed the change at full capacity: faint mottling on skin in a scanned
+    1,472-pixel film portrait, where the copy's pixels are only 4.6 photo pixels
+    apart. With 200 bytes it couldn't be seen.
+  - **What it costs:** at step 16 and full capacity, PSNR 40–42 dB, the largest
+    change 11 to 22 levels, and 0.7 to 2 levels in the flattest quarter. That is more
+    change than sturdy layout 1 (56–68 dB for 200 bytes), but spread smoothly where
+    the picture is busy. Checked by eye at 100% on five photos (one with sea, sky and a
+    hillside, two gravestones, a phone photo, a film portrait): no change could be seen
+    at step 16, nor at 28 on the gravestones.
+  - **What it doesn't survive:** nearest-neighbour shrinking (most photos lose the
+    message at the size picked, some up to 1.6 times it), as expected; few apps use it
+    for photos.
+  - **Neighbouring sizes:** an app's rounding can make a received photo's shape give a
+    copy a pixel off from the sender's (a 1600 × 1195 photo makes 160 × 120, an app's
+    642 × 479 makes 160 × 119), so reading tries the sizes a pixel either way.
+  - **Times:** hiding takes 0.6 to 10 s (1.4 to 20 MP) at one step, mostly shrinking
+    and enlarging at full size four times (three correction passes; what is left is
+    at most 0.03 of half a step). Reading one size takes 0.05 to 0.8 s, shrinking the
+    received picture included.
+  - **The error correction stays as layout 1's** (the salt and header with as many
+    check bytes as data bytes, the payload with half as many): with the step chosen
+    per photo, every pipeline but nearest-neighbour needed at most half its power.
 - [ ] **10b. Sturdy layout 2, in the package.** In `src/stego/sturdy.py`, or a
-  module next to it if it shares too little:
-  - **Hiding:** shrink the photo's brightness to the size picked, find each bit's
-    sum, move it to the lattice, enlarge the change to full size and add it, then
-    measure again through the reader's own shrinking and correct what is left over,
-    as `_apply` does now.
-  - **The self-check before saving** runs the result through a few pipelines from
-    10a (the worst ones it found) instead of today's two re-saves, and refuses it if
-    any codeword needs more than half its power to fix bytes.
-  - **Reading:** each size, with the neighbouring sizes a pixel either way, and all
-    eight ways of turning, on a prefix-sized read first, so trying them all stays
-    fast. The position key is made once (Argon2 runs once, as now).
+  module next to it if it shares too little, with 10a's settings:
+  - **Hiding:** shrink the photo's brightness to a quarter of the size picked, find
+    each bit's sum, move it to the lattice, share the change by busyness, enlarge it
+    to full size and add it, then measure again through the reader's own shrinking
+    and correct what is left over (three passes). The offsets, signs and order come
+    from the position key, as layout 1's order does.
+  - **The step:** 16, 20, 24, 28 or 32, the smallest that passes the check before
+    saving within the safe limit for the message's size. If none does, the photo is
+    refused with a reason (as today's sturdy mode refuses some).
+  - **The check before saving** runs the result through the pipelines 10a found worst
+    (box at the size and 1.37 times it, decoding at a reduced size, forwarded) and
+    re-saving at 70 and 85, and refuses it if any codeword needs more than half its
+    power to fix bytes.
+  - **Reading:** each size picked, with the sizes a pixel either way, each step, and
+    all eight ways of turning, on a prefix-sized read first. Shrinking commutes with
+    turning, so the received picture is shrunk once per size and the small copy is
+    turned. The position key is made once (Argon2 runs once, as now).
   - **Capacity** for each size, and what makes a photo unusable (too small, or see-
     through areas).
   - Pinned by sample files, as layout 1 is: one hidden at each size, and one of
