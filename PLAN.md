@@ -745,6 +745,105 @@ elsewhere. Ground rules:
   - Checked in the real window: at the top of a 1080-pixel screen, placed low on it,
     resized by hand and at 150% scaling. Two tests in `tests/test_gui.py`.
 
+**Steps 10a–10d: a sturdy message that survives shrinking.** Most apps shrink large
+photos, and today's sturdy mode measures its values in the photo's own 8x8 grid, so
+any resize erases it. `--fit` (8e) only helps if the sender guesses the app's size.
+The new kind of sturdy message survives an app shrinking the photo to any size down
+to a size the sender picks, with re-saving on top. Ground rules:
+
+- **The sender picks the smallest size it must survive:** 1280, 960 or 640 pixels on
+  the longer side. A smaller size survives more apps but holds less. Photos smaller
+  than the size picked are measured at their own size.
+- **Reading needs no option.** The reader tries normal mode, then sturdy layout 1,
+  then each size, so it takes a little longer when there is nothing to find. Every
+  image made so far reads as before.
+- **Not cropping, filters or screenshots.** A crop moves the picture against the
+  grid the values are measured on, and finding it again means searching shifts and
+  scales. That is a different technique (synchronization patterns), so it's not in
+  this plan. Square crops, as some apps make for previews, still erase the message.
+- **No new dependencies.**
+
+What a first measurement showed, on the ten photos (scratch scripts, not kept; to
+be redone properly in 10a):
+
+- **Measuring today's sturdy values on a shrunk copy isn't enough.** The reader
+  shrinks what it receives to the size picked (Lanczos), and measures the same 9
+  coarse values there. If the app shrinks with Lanczos or bicubic, the values move by
+  at most a quarter of a band (99% of them), and they would survive. But box and
+  bilinear shrinking, which many apps and browsers use, fold the photo's fine detail
+  into the coarse values: they move by 0.5 to 1.3 bands, and by 5 with
+  nearest-neighbour shrinking. Only a small part of that is the filters' different
+  gains (0.87 to 1.0); most is fine detail folded down, which the reader can't undo.
+- **Spreading each bit over many values works** (spread-transform dither
+  modulation, from robust watermarking). Each bit is carried by the sum of 8
+  scattered coarse values, each counted plus or minus by a key, placed on a keyed
+  lattice. Fine detail folded down is different in each value, so it partly cancels
+  in the sum. In 640 pixels this carried about 3,000 bits, before error correction.
+  After shrinking with Lanczos, bicubic, bilinear or box to 1 to 2.5 times 640 and
+  re-saving at quality 70, at most 2% of the bits came back wrong (most often none).
+  Nearest-neighbour shrinking to exactly 640 got 7 to 47% wrong, but few apps use it
+  for photos. One photo got 10% wrong because the app's size rounded to a width one
+  pixel off from the sender's, so the reader has to try the neighbouring sizes too.
+- **What it costs:** the changes are smooth, spread over about 50 × 50 pixels in a
+  12 MP photo, with a PSNR of about 43 dB and the largest change 10 to 12 levels.
+  That is much more change than today's sturdy mode (56–68 dB for 200 bytes), all at
+  once over the whole photo. Costs that keep changes out of flat areas such as sky
+  are still to do.
+
+- [ ] **10a. Choose the method and its numbers (a developer tool).** A script in
+  `tools/` that hides with candidate settings, runs each result through a set of
+  app pipelines, and reports wrong bits, PSNR and pictures of the change. Nothing
+  shipped changes yet.
+  - **Pipelines:** Pillow's Lanczos, bicubic, bilinear, box and nearest; JPEG
+    decoding that shrinks by 1/2, 1/4 or 1/8 (Pillow's `draft`, as some apps use);
+    sizes from the one picked up to 2.5 times it, and one in between that isn't a
+    round number; quality 60 to 90, with and without halved color resolution;
+    shrinking and re-saving twice (a photo forwarded on); turning, as now.
+  - **Settings to choose:** how many values per bit and which frequencies, the
+    lattice step, costs (which values change, as UERD does for normal mode), how
+    many correction passes (enlarging, rounding and clipping each leave a little),
+    and the error-correction strength that keeps a margin over the worst pipeline.
+  - **Checked by eye:** pictures of the change, and the result on screen at 100%,
+    on photos with sky and skin. If the change can be seen, a larger size picked or
+    a shorter message has to be the answer, not a weaker change.
+  - **Result:** the settings, a table of capacity per size picked (expected: about
+    100 bytes at 640, a few hundred at 960, about 1 KB at 1280 for a 4:3 photo),
+    and how long hiding and reading take. These go in PLAN.md before 10b starts.
+- [ ] **10b. Sturdy layout 2, in the package.** In `src/stego/sturdy.py`, or a
+  module next to it if it shares too little:
+  - **Hiding:** shrink the photo's brightness to the size picked, find each bit's
+    sum, move it to the lattice, enlarge the change to full size and add it, then
+    measure again through the reader's own shrinking and correct what is left over,
+    as `_apply` does now.
+  - **The self-check before saving** runs the result through a few pipelines from
+    10a (the worst ones it found) instead of today's two re-saves, and refuses it if
+    any codeword needs more than half its power to fix bytes.
+  - **Reading:** each size, with the neighbouring sizes a pixel either way, and all
+    eight ways of turning, on a prefix-sized read first, so trying them all stays
+    fast. The position key is made once (Argon2 runs once, as now).
+  - **Capacity** for each size, and what makes a photo unusable (too small, or see-
+    through areas).
+  - Pinned by sample files, as layout 1 is: one hidden at each size, and one of
+    them shrunk and re-saved, which must keep reading in later versions.
+- [ ] **10c. The command line and the window.** `stego embed photo.jpg -o out.jpg
+  --sturdy --survives 1280` (name to be settled; plain `--sturdy` stays layout 1,
+  for re-saving only). In the window, sturdy mode gets a choice: "Survives
+  re-saving" (as now) or "Also survives shrinking to: 1280 / 960 / 640 pixels". The
+  capacity shown and `stego capacity` follow the choice. Then:
+  - **The report after hiding** says what the message survives, and still advises
+    testing the app first, since an app may also crop.
+  - **The check before saving (9d)** and band alignment (9e): see what they say about
+    the new results, and whether a test that knows layout 2 belongs in `stego check`
+    (one without the key can't measure the lattice, as it can layout 1's bands).
+  - **"Limits to know up front"** and the README updated: shrinking is no longer the
+    end of a sturdy message, cropping still is.
+- [ ] **10d. Real photos, and real apps.** The ten photos through every pipeline,
+  at each size, with 200 bytes and at the limit, recording what survived, PSNR, and
+  times. Real apps can't be driven from here, so a short list of what to try by hand
+  (for example sending to yourself in a messaging app, uploading to a site and
+  downloading it again), with a result file to read back. Their results go in
+  PLAN.md if you try them.
+
 ## Commands
 
 ```
