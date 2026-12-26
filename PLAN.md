@@ -752,8 +752,9 @@ The new kind of sturdy message survives an app shrinking the photo to any size d
 to a size the sender picks, with re-saving on top. Ground rules:
 
 - **The sender picks the smallest size it must survive:** 1280, 960 or 640 pixels on
-  the longer side. A smaller size survives more apps but holds less. Photos smaller
-  than the size picked are measured at their own size.
+  the longer side. A smaller size survives more apps but holds less. A photo smaller
+  than the size picked is refused for it (10b): an app keeps it as it is, so a
+  smaller size does the job.
 - **Reading needs no option.** The reader tries normal mode, then sturdy layout 1,
   then each size, so it takes a little longer when there is nothing to find. Every
   image made so far reads as before.
@@ -867,28 +868,56 @@ be redone properly in 10a):
   - **The error correction stays as layout 1's** (the salt and header with as many
     check bytes as data bytes, the payload with half as many): with the step chosen
     per photo, every pipeline but nearest-neighbour needed at most half its power.
-- [ ] **10b. Sturdy layout 2, in the package.** In `src/stego/sturdy.py`, or a
-  module next to it if it shares too little, with 10a's settings:
-  - **Hiding:** shrink the photo's brightness to a quarter of the size picked, find
-    each bit's sum, move it to the lattice, share the change by busyness, enlarge it
-    to full size and add it, then measure again through the reader's own shrinking
-    and correct what is left over (three passes). The offsets, signs and order come
-    from the position key, as layout 1's order does.
-  - **The step:** 16, 20, 24, 28 or 32, the smallest that passes the check before
-    saving within the safe limit for the message's size. If none does, the photo is
-    refused with a reason (as today's sturdy mode refuses some).
-  - **The check before saving** runs the result through the pipelines 10a found worst
-    (box at the size and 1.37 times it, decoding at a reduced size, forwarded) and
-    re-saving at 70 and 85, and refuses it if any codeword needs more than half its
-    power to fix bytes.
-  - **Reading:** each size picked, with the sizes a pixel either way, each step, and
-    all eight ways of turning, on a prefix-sized read first. Shrinking commutes with
-    turning, so the received picture is shrunk once per size and the small copy is
-    turned. The position key is made once (Argon2 runs once, as now).
-  - **Capacity** for each size, and what makes a photo unusable (too small, or see-
-    through areas).
-  - Pinned by sample files, as layout 1 is: one hidden at each size, and one of
-    them shrunk and re-saved, which must keep reading in later versions.
+- [x] **10b. Sturdy layout 2, in the package.** Done in `src/stego/shrinking.py`,
+  with 10a's settings; `core.hide`, `hide_for`, `safe_capacity`, `check_fits` and
+  `sturdy_problem` take `survives=640`, `960` or `1280` (and imply sturdy mode), and
+  `HideResult` says the size and the step used. Reading tries normal mode, sturdy
+  layout 1, then layout 2, with no option. Tested in `tests/test_shrinking.py` (67
+  tests: every shrinking filter, forwarding, turning, a pixel's rounding, decoding at
+  a reduced size, public keys, the limit, the steps, refusals, grayscale).
+  - **Hiding** works out the change on the pixels first (three correction passes),
+    adds it to the carrier, measures once more through the reader's shrinking and
+    corrects what is left. New carrier methods: `add_luma` (a JPEG gets the change's
+    DCT values, rounded to its own steps at random so nothing is lost on average and
+    fine detail isn't touched; a PNG adds it to red, green and blue alike), and
+    `checkpoint`, `restore` and `changed_since`, so a step that fails is taken back.
+    The color channels of a JPEG are never touched.
+  - **The step** is the smallest of 16, 20, 24, 28 and 32 whose result passes the check
+    before saving. A message too big for the step a photo needs is refused with that
+    step's limit, found by trying the step with as much of the message as fits it
+    (otherwise the refusal would quote the next step's limit, and a message of that
+    size might fail again). A photo no step works for is refused unchanged.
+  - **The check before saving** runs six pipelines (re-saving at 70; box to the size
+    and to 1.37 times it; bilinear; decoding at a reduced size; forwarded) and needs
+    every codeword within half its power to fix bytes.
+  - **Found on real photos: decoding at a reduced size stretches the picture.**
+    libjpeg gives a whole number of pixels, so a 2,138-pixel-wide photo decoded at a
+    quarter is 535 pixels wide with 534.5 pixels of content. Shrunk on, the picture is
+    stretched by part of a pixel; that photo failed at every step. Reading now also
+    tries the content ending a third and two thirds of a pixel short of the sender's
+    right and bottom edges (whichever edges they became after turning), and the
+    photo passes at step 16. These tries come after every plain one, so a message is
+    still found quickly, and the reader goes on past a read that finds the message
+    damaged, since another try may read it whole.
+  - **A photo smaller than the size picked is refused** for it (the ground rule said
+    it would be measured at its own size, but an app keeps such a photo as it is, so
+    a smaller size does the job without the finer, more visible change).
+  - **Real photos** (the ten, 200 bytes and at the step-16 limit, at each size; 60
+    cases): 53 hidden, at step 16 except six 200-byte ones at 20 to 28 (fine texture
+    at 960 and 1280). The 7 refused were messages at the limit on photos needing a
+    larger step, each quoting a limit of 186 to 387 bytes. Every result at the limit
+    read back after every pipeline of 10a's tool except nearest-neighbour shrinking.
+    Brightness PSNR: 39.6–46 dB for 200 bytes, 39.2–42 dB at the limit.
+  - **Times:** hiding takes 0.7 to 10 s at step 16 (1.4 to 20 MP) and up to 15 s when
+    a larger step is needed. Reading a message is quick once found (0.1 s for a
+    shrunk photo); finding nothing takes 1.0 to 1.7 s more than before for layout 2.
+  - **What changes in a JPEG:** 1 to 4% of the brightness DCT values (of the 23 to 75%
+    of blocks whose average moves, mostly by one step); layout 1 never touches the
+    averages. The check before saving (9d) may notice; 10c looks at that.
+  - Pinned by `tests/data/sample_sturdy_v2_640.jpg`, `_960.jpg`, `_1280.jpg`,
+    `_960_shrunk.jpg` (turned, shrunk from 1200 to 1000 pixels and re-saved at 75)
+    and `sample_key_sturdy_v2_640.jpg` (for `sample.key`), made with the real Argon2
+    settings.
 - [ ] **10c. The command line and the window.** `stego embed photo.jpg -o out.jpg
   --sturdy --survives 1280` (name to be settled; plain `--sturdy` stays layout 1,
   for re-saving only). In the window, sturdy mode gets a choice: "Survives

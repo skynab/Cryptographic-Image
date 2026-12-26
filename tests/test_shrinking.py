@@ -9,7 +9,7 @@ from PIL import Image
 from images import camera_like, with_transparent_left_half
 from stego import core, dct, shrinking
 from stego.carriers import open_carrier
-from stego.errors import CapacityError, NotFoundError, StegoError, UnsupportedImageError
+from stego.errors import CapacityError, DecryptionError, NotFoundError, StegoError, UnsupportedImageError
 
 PASS = "correct horse battery staple"
 MESSAGE = "Meet at the café at 9. Bring the blue notebook.".encode()
@@ -270,3 +270,62 @@ def test_candidates_are_the_shape_and_a_pixel_either_way_only_when_rounding_coul
     assert shrinking._candidates(1200, 1600, 640) == [(120, 160)]
     assert shrinking._candidates(642, 479, 640) == [(160, 119), (160, 120)]
     assert shrinking.copy_size(4032, 3024, 1280) == (320, 240)
+
+
+def test_survives_decoding_at_a_reduced_size_when_the_width_doesnt_divide(tmp_path, fast_kdf):
+    # Decoded at a quarter, 2,566 pixels come out as 642 whose content fills 641.5: once shrunk on,
+    # the picture is stretched by part of a pixel, which reading allows for.
+    cover = tmp_path / "cover.jpg"
+    camera_like((2566, 1925), seed=7).save(cover, quality=92)
+    carrier = open_carrier(cover)
+    core.hide(carrier, MESSAGE, PASS, params=fast_kdf, survives=640)
+    carrier.save(tmp_path / "hidden.jpg")
+    with Image.open(tmp_path / "hidden.jpg") as image:
+        image.draft("RGB", (640, 480))
+        assert image.size == (642, 482)
+        decoded = image.convert("RGB")
+    decoded.resize((640, 480), Image.BICUBIC).save(tmp_path / "app.jpg", quality=70)
+    assert read(tmp_path / "app.jpg", fast_kdf) == MESSAGE
+
+
+@pytest.mark.parametrize("number", range(8))
+def test_trims_land_on_the_edges_that_were_the_senders_right_and_bottom(number):
+    # Mark the sender's right column and bottom row, turn the picture as an app might, and check
+    # the box trims the received picture on the edges the marks ended up on.
+    sender = np.zeros((6, 10))
+    sender[:, -1] += 1
+    sender[-1, :] += 2
+    turn = shrinking._TURNS[number]
+    received = next(r for r in _all_turns(sender) if np.array_equal(turn(r), sender))
+    left, top, right, bottom = shrinking._box(received.shape, number, 1.0, 0.5)
+    height, width = received.shape
+    edges = {"left": received[:, 0], "right": received[:, -1], "top": received[0], "bottom": received[-1]}
+    trims = {"left": left, "top": top, "right": width - right, "bottom": height - bottom}
+    for name, values in edges.items():
+        if np.all(values % 2 == 1):  # the sender's right column
+            assert trims[name] == 1.0
+        elif np.all(values >= 2):  # the sender's bottom row
+            assert trims[name] == 0.5
+        else:
+            assert trims[name] == 0
+
+
+def _all_turns(picture):
+    for mirrored in (picture, picture[:, ::-1]):
+        for quarter_turns in range(4):
+            yield np.rot90(mirrored, quarter_turns)
+
+
+def test_reading_goes_on_past_a_damaged_read(hidden):
+    # A wrong but decodable read (as when the picture was found in a way that left it too damaged)
+    # doesn't end the search: a later way may read it whole.
+    calls = []
+
+    def open_message(read):
+        calls.append(1)
+        if len(calls) == 1:
+            raise DecryptionError("damaged")
+        return b"read"
+
+    assert shrinking.reveal(open_carrier(hidden), b"k" * 32, core.PREFIX_SIZE, open_message) == b"read"
+    assert len(calls) == 2

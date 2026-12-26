@@ -60,7 +60,7 @@ from PIL import Image
 from stego import ecc
 from stego.crypto import TAG_SIZE
 from stego.dct import luma_of
-from stego.errors import CapacityError, NotFoundError, StegoError
+from stego.errors import CapacityError, DecryptionError, NotFoundError, StegoError
 from stego.positions import KeyedShuffle, bits_to_bytes, bytes_to_bits
 from stego.progress import Report, nothing, part
 from stego.sturdy import PAYLOAD_REDUNDANCY, PREFIX_REDUNDANCY
@@ -310,26 +310,31 @@ def _drafted(picture: np.ndarray, longest: int) -> Image.Image:
 def _passes_check(
     picture, layout, step, prefix_size, payload_size, size, dims, progress: Report = nothing
 ) -> bool:
-    """Whether the message reads back, with at most half of each codeword's power to fix bytes
-    used, after each of ``_pipelines``."""
+    """Whether the message reads back after each of ``_pipelines``, with at most half of each
+    codeword's power to fix bytes used, in one of the ways the reader tries (``_copies``)."""
     height, width = picture.shape[:2]
     pipelines = _pipelines(size, max(width, height))
     for number, (_, pipeline) in enumerate(pipelines, 1):
-        delivered = pipeline(picture)
-        luma = _luma(delivered)
+        luma = _luma(pipeline(picture))
         if dims not in _candidates(luma.shape[1], luma.shape[0], size):
             return False
-        reader = _Reader(_shrink(luma, dims).reshape(-1), layout, step, prefix_size)
-        if len(reader.read(prefix_size)) != prefix_size or not reader.report:
+        copies = _copies(luma, dims)
+        if not any(_reads_well(copy, layout, step, prefix_size, payload_size) for copy in copies):
             return False
-        reader.read(payload_size)
-        if len(reader.report) != 2:
-            return False
-        for report in reader.report:
-            if any(_CHECK_MARGIN * e > c for e, c in zip(report.errors, report.correctable)):
-                return False
         progress(number / len(pipelines))
     return True
+
+
+def _reads_well(copy, layout, step, prefix_size, payload_size) -> bool:
+    reader = _Reader(copy.reshape(-1), layout, step, prefix_size)
+    if len(reader.read(prefix_size)) != prefix_size or not reader.report:
+        return False
+    reader.read(payload_size)
+    if len(reader.report) != 2:
+        return False
+    return all(
+        _CHECK_MARGIN * e <= c for report in reader.report for e, c in zip(report.errors, report.correctable)
+    )
 
 
 # --- Reading ------------------------------------------------------------------------------------
@@ -337,28 +342,110 @@ def _passes_check(
 
 def reveal(carrier, position_key: bytes, prefix_size: int, open_message: Callable) -> bytes:
     """The message ``open_message(read)`` decrypts (``crypto.unpack_from`` or ``unpack_with``),
-    trying every size, way of turning and step. Raises NotFoundError if there is none."""
+    trying every size, way of turning and step, first on the picture as it is, then as if its
+    content ended a little short of an edge (``_TRIMS``). Raises NotFoundError if there is none,
+    DecryptionError if it was found but too damaged in every way tried."""
     luma = _luma(carrier.rgb())
     height, width = luma.shape
     layouts: dict[int, _Layout] = {}
-    found = None
-    for size in SIZES:
-        if max(width, height) < size - _SIZE_SLACK:
-            continue
-        for dims in _candidates(width, height, size):
-            copy = _shrink(luma, dims)
-            for turned in _orientations(copy):
-                count = turned.size
-                layout = layouts.setdefault(count, _Layout(position_key, count))
-                values = np.ascontiguousarray(turned).reshape(-1)
-                for step in STEPS:
-                    try:
-                        return open_message(_Reader(values, layout, step, prefix_size).read)
-                    except NotFoundError as error:
-                        found = error
+    found: NotFoundError | None = None
+    damaged: DecryptionError | None = None
+    for trimmed in (False, True):
+        for size in SIZES:
+            if max(width, height) < size - _SIZE_SLACK:
+                continue
+            for dims in _candidates(width, height, size):
+                for turned in _turned_copies(luma, dims, size, trimmed):
+                    layout = layouts.setdefault(turned.size, _Layout(position_key, turned.size))
+                    values = np.ascontiguousarray(turned).reshape(-1)
+                    for step in STEPS:
+                        try:
+                            return open_message(_Reader(values, layout, step, prefix_size).read)
+                        except NotFoundError as error:
+                            found = error
+                        except DecryptionError as error:  # found, but damaged: another way may read it
+                            damaged = error
+    if damaged is not None:
+        raise damaged
     if found is None:  # too small for any size: let decryption say there is nothing
         return open_message(lambda size: b"")
     raise found
+
+
+# How far short of the right and bottom edges a picture's content may end, in pixels of the picture
+# received. Decoding a JPEG at a reduced size (as many apps decode large photos) gives a whole
+# number of pixels: a 2,138-pixel-wide photo decoded at a quarter is 535 pixels wide, but its
+# content fills only 534.5, so once the app shrinks it on, the picture is stretched by part of a
+# pixel. Trying the content ending a third and two thirds of a pixel short brings that within a
+# sixth of a pixel, which the copy's values hardly notice.
+_TRIMS = (1 / 3, 2 / 3)
+
+
+def _copies(luma: np.ndarray, dims: tuple[int, int]) -> Iterator[np.ndarray]:
+    """The small copy of ``luma`` at ``dims``: as it is, then as if the content ended short of the
+    right and bottom edges by each of ``_TRIMS`` (in the sender's orientation)."""
+    yield _shrink(luma, dims)
+    height, width = luma.shape
+    for right in (0, *_TRIMS):
+        for bottom in (0, *_TRIMS):
+            if right or bottom:
+                yield _shrink(luma, dims, (0, 0, width - right, height - bottom))
+
+
+def _turned_copies(luma, dims, size, trimmed: bool) -> Iterator[np.ndarray]:
+    """The small copy in each of the eight ways the picture may have been turned. With
+    ``trimmed``, each way as if the content ended short of what was the sender's right and bottom
+    edges (``_TRIMS``), worked out on the picture shrunk to the size picked first, to save time."""
+    if not trimmed:
+        yield from _orientations(_shrink(luma, dims))
+        return
+    height, width = luma.shape
+    base = luma
+    if max(width, height) > size:  # trims are in received pixels; scale them with the picture
+        base = _shrink(luma, _scaled(width, height, size))
+    scale = base.shape[1] / width
+    cache: dict[tuple[float, float, float, float], np.ndarray] = {}
+    for number, turn in enumerate(_TURNS):
+        for right in (0, *_TRIMS):
+            for bottom in (0, *_TRIMS):
+                if not (right or bottom):
+                    continue
+                box = _box(base.shape, number, right * scale, bottom * scale)
+                if box not in cache:
+                    cache[box] = _shrink(base, dims, box)
+                yield turn(cache[box])
+
+
+# The eight ways of turning, as functions of the received copy giving the sender's, in the order
+# ``_orientations`` uses: as it is, turned by 90, 180, 270 degrees, then the same mirrored.
+def _turn(quarter_turns: int, mirrored: bool) -> Callable[[np.ndarray], np.ndarray]:
+    return lambda copy: np.rot90(copy[:, ::-1] if mirrored else copy, quarter_turns)
+
+
+_TURNS = [_turn(q, m) for m in (False, True) for q in range(4)]
+
+
+def _box(shape, number: int, right: float, bottom: float) -> tuple[float, float, float, float]:
+    """The part of the received picture (left, top, right, bottom) that held the sender's picture
+    if its content ended ``right`` and ``bottom`` short of the sender's right and bottom edges,
+    for way of turning ``number`` (``_TURNS``)."""
+    height, width = shape
+    # Which edges of the received picture became the sender's right and bottom edges: found by
+    # turning pictures of the received coordinates (0 or 1, the first or last row and column).
+    rows, columns = np.mgrid[0:2, 0:2]
+    turned_rows, turned_columns = _TURNS[number](rows), _TURNS[number](columns)
+    trims = {"left": 0.0, "top": 0.0, "right": 0.0, "bottom": 0.0}
+    for amount, edge in ((right, (slice(None), -1)), (bottom, (-1, slice(None)))):
+        edge_rows, edge_columns = turned_rows[edge], turned_columns[edge]
+        if np.all(edge_columns == 1):
+            trims["right"] += amount
+        elif np.all(edge_columns == 0):
+            trims["left"] += amount
+        elif np.all(edge_rows == 1):
+            trims["bottom"] += amount
+        else:
+            trims["top"] += amount
+    return (trims["left"], trims["top"], width - trims["right"], height - trims["bottom"])
 
 
 def _candidates(width: int, height: int, size: int) -> list[tuple[int, int]]:
@@ -374,9 +461,8 @@ def _candidates(width: int, height: int, size: int) -> list[tuple[int, int]]:
 
 def _orientations(copy: np.ndarray) -> Iterator[np.ndarray]:
     """The copy as it is, then turned by 90, 180 and 270 degrees, then all four mirrored."""
-    for mirrored in (copy, copy[:, ::-1]):
-        for quarter_turns in range(4):
-            yield np.rot90(mirrored, quarter_turns)
+    for turn in _TURNS:
+        yield turn(copy)
 
 
 class _Reader:
@@ -442,8 +528,14 @@ class _Layout:
         order = hashlib.blake2b(b"sturdy layout 2 order", key=position_key, digest_size=32).digest()
         self._shuffle = KeyedShuffle(order, count)
         self._key = hashlib.blake2b(b"sturdy layout 2 lattice", key=position_key, digest_size=32).digest()
+        self._made: dict[tuple[int, int], _Units] = {}  # the reader asks for the same ones often
 
     def units(self, start: int, stop: int) -> _Units:
+        if (start, stop) not in self._made:
+            self._made[start, stop] = self._units(start, stop)
+        return self._made[start, stop]
+
+    def _units(self, start: int, stop: int) -> _Units:
         taken = self._shuffle.take(start * VALUES_PER_UNIT, stop * VALUES_PER_UNIT)
         values = taken.reshape(-1, VALUES_PER_UNIT)
         # Three bytes per unit: one for its 8 signs (a set bit is minus), two for its offset.
@@ -462,10 +554,11 @@ def _luma(picture: np.ndarray) -> np.ndarray:
     return luma_of(picture, color=picture.ndim == 3)
 
 
-def _shrink(luma: np.ndarray, dims: tuple[int, int]) -> np.ndarray:
-    """Brightness (float32) shrunk to ``dims`` (width, height) with Lanczos: the small copy."""
+def _shrink(luma: np.ndarray, dims: tuple[int, int], box=None) -> np.ndarray:
+    """Brightness (float32) shrunk to ``dims`` (width, height) with Lanczos: the small copy. With
+    ``box`` (left, top, right, bottom), of that part of it."""
     image = Image.fromarray(np.ascontiguousarray(luma, dtype=np.float32), "F")
-    return np.asarray(image.resize(dims, Image.Resampling.LANCZOS))
+    return np.asarray(image.resize(dims, Image.Resampling.LANCZOS, box=box))
 
 
 def _enlarged(small: np.ndarray, size: tuple[int, int]) -> np.ndarray:
