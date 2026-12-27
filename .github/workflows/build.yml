@@ -1,0 +1,91 @@
+# Tests the project and builds the standalone programs (packaging/stego.spec) for Windows, Linux and
+# Mac. Each run's programs are under "Artifacts" on its page in the Actions tab. Pushing a tag such as
+# v0.1.0 also puts them in a draft release, to look over and publish by hand.
+name: Build
+
+on:
+  push:
+    branches: [dev, main]
+    tags: ["v*"]
+    paths-ignore: ["**.md"]
+  pull_request:
+  workflow_dispatch: # the "Run workflow" button
+
+permissions:
+  contents: read
+
+concurrency: # a newer push replaces a run still going for the same branch
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: ${{ matrix.system }}
+    strategy:
+      fail-fast: false # one system's failure doesn't hide how the others do
+      matrix:
+        include:
+          - { system: windows-x64, runner: windows-latest }
+          # Programs built on Linux need its version of glibc or newer, so not the latest Ubuntu.
+          - { system: linux-x64, runner: ubuntu-24.04, display: 'xvfb-run -a -s "-screen 0 1920x1080x24"' }
+          - { system: mac-apple-silicon, runner: macos-15 }
+          - { system: mac-intel, runner: macos-15-intel }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install a virtual display
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb x11-utils
+      - name: Install the project
+        run: python -m pip install -e ".[dev,build]"
+      - name: Test
+        run: ${{ matrix.display }} python -m pytest -q --durations=10
+      - name: Build the programs
+        run: pyinstaller --noconfirm packaging/stego.spec
+      - name: Try the built programs
+        run: ${{ matrix.display }} python packaging/try_programs.py
+      - name: Pack them
+        run: python packaging/pack.py ${{ matrix.system }}
+      - uses: actions/upload-artifact@v7
+        with:
+          path: packed/*
+          archive: false # it is one packed file already
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to make the release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: packed
+          merge-multiple: true
+          skip-decompress: true
+      - name: Check the tag against the version the programs were built as
+        run: |
+          ls -l packed
+          test "$(ls packed/cryptographic-image-"${TAG#v}"-* | wc -l)" -eq 4 || {
+            echo "::error::Tag $TAG doesn't match the version in pyproject.toml, or a build is missing."
+            exit 1
+          }
+      - name: Make the draft release
+        run: gh release create "$TAG" packed/* --draft --verify-tag --title "$TAG" --generate-notes

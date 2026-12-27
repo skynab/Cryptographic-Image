@@ -12,3 +12,6 @@ dist/
 .pytest_cache/
 .coverage
 htmlcov/
+
+# Standalone programs, packed (packaging/pack.py)
+packed/

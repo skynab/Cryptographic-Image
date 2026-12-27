@@ -980,6 +980,18 @@ be redone properly in 10a):
   `capacity` and the window's hide page show before anything is hidden. The details
   themselves are kept as before. With `--fit` there is no warning, since the shrunk
   picture doesn't keep them. Tested in `tests/test_location.py`.
+- [ ] **11. Builds on GitHub, for Windows, Linux and Mac.** `.github/workflows/build.yml` runs
+  the tests, builds the programs, tries them and keeps them as downloads, for Windows,
+  Linux, and Macs with Apple's or Intel's chips. A tag such as `v0.1.0` also puts them in a draft
+  release.
+  - `packaging/stego.spec` now builds on all three: a file for each program, except the
+    window on a Mac, which is an app (`Cryptographic Image.app`).
+  - `packaging/try_programs.py` runs the built programs: the command line hides messages in
+    a JPEG and a PNG, and one that survives shrinking, which the project's code reads back;
+    and the window must open (on a Mac, only that it starts and keeps running is checked).
+    `packaging/pack.py` packs them with the license.
+  - **Checked so far:** all of these steps on Windows, on this computer. Linux and Mac
+    haven't run yet: they need the first push.
 
 ## Commands
 

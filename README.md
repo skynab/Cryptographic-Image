@@ -98,10 +98,43 @@ and says whether any score moved much or any verdict changed. It saves the resul
 way. The check adds about a second to a 12-megapixel JPEG and a few seconds to a large
 PNG; `--no-check` skips it.
 
-## Standalone Windows programs
+## Standalone programs
 
-To give the tool to someone who doesn't have Python, build two self-contained programs
-(Python and every library included):
+For people who don't have Python, there are self-contained programs (Python and every
+library included) for Windows, Linux and Mac: the window and the command line.
+
+### Built by GitHub
+
+Every push to `dev` or `main`, and every pull request, is tested and built on GitHub for all
+of them (`.github/workflows/build.yml`), except pushes that only change `.md` files. The
+built programs are tried before they are kept: the command line has to hide messages, and
+the window has to start. To get them, open the repository's *Actions* tab, pick a run, and
+download from *Artifacts* at the bottom (GitHub asks you to sign in, and deletes them after
+90 days by default):
+
+| Download | For |
+|---|---|
+| `...-windows-x64.zip` | Windows 10 and 11 |
+| `...-linux-x64.tar.gz` | Linux on 64-bit Intel or AMD, with glibc 2.39 or newer (such as Ubuntu 24.04) |
+| `...-mac-apple-silicon.tar.gz` | Macs with an M1 chip or newer |
+| `...-mac-intel.tar.gz` | Older, Intel Macs |
+
+To make a release, set `version` in `pyproject.toml`, commit and push it, then push a tag with
+the same number. The programs go in a draft release, which nobody else sees until you publish
+it on the *Releases* page:
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+**On a Mac,** the programs aren't signed by a developer known to Apple, so the first start is
+blocked. After trying to open the app once, allow it in System Settings, Privacy & Security,
+*Open Anyway*. Only do that for a copy you built yourself or got directly from someone you trust.
+
+### Built on your own computer
+
+This builds for the system it runs on. On Windows:
 
 ```powershell
 .venv\Scripts\python -m pip install -e ".[build]"
