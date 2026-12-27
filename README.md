@@ -43,6 +43,10 @@ Share the result exactly as it is (email attachment, cloud link). Apps that re-s
 images, such as most social media and messaging apps, erase the message. Delete the
 original image afterwards so the two can never be compared.
 
+The result keeps the photo's details, such as the camera, the date and, in many phone
+photos, the GPS location where it was taken. If there is a location, `embed`, `capacity`
+and the window warn you; remove it from the photo before hiding if it matters.
+
 If the image has to pass through an app that re-saves it, hide the message in sturdy
 mode instead (`--sturdy`, or *Sturdy mode* in the window). It then survives being
 re-saved as a JPEG at quality 70 or more, even in another format or turned upright,

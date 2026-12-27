@@ -273,6 +273,15 @@ def test_public_key_of_a_key_file_can_be_shown_and_copied(app, tmp_path, monkeyp
     assert app.root.clipboard_get() == public
 
 
+def test_a_location_in_the_photo_is_warned_about(app, tmp_path, monkeypatch):
+    photo = tmp_path / "photo.jpg"
+    exif = Image.Exif()
+    exif[0x8825] = {1: "N", 2: (38.0, 32.0, 5.0), 3: "W", 4: (28.0, 37.0, 32.0)}
+    natural_like((640, 480), seed=4).save(photo, quality=92, exif=exif)
+    page = fill_hide_page(app, monkeypatch, photo)
+    assert "Note: This image's details include the GPS location" in page.cover_info.cget("text")
+
+
 def test_sturdy_mode_survives_re_saving(app, tmp_path, monkeypatch, fast_kdf):
     photo = tmp_path / "photo.jpg"
     natural_like((640, 480), seed=4).save(photo, quality=92)

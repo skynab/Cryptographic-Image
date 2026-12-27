@@ -950,12 +950,36 @@ be redone properly in 10a):
     an unknown size) and `tests/test_gui.py` (the choice, the notes, hiding and reading
     after a shrink, a photo too small). Checked in the real window with the run-gui
     driver (all steps pass) and a script that picks 960, hides, and reads back.
-- [ ] **10d. Real photos, and real apps.** The ten photos through every pipeline,
-  at each size, with 200 bytes and at the limit, recording what survived, PSNR, and
-  times. Real apps can't be driven from here, so a short list of what to try by hand
-  (for example sending to yourself in a messaging app, uploading to a site and
-  downloading it again), with a result file to read back. Their results go in
-  PLAN.md if you try them.
+- [ ] **10d. Real photos, and real apps.** The simulated half is done; the real apps are
+  for you to try, with the list below.
+  - **Done: the ten photos through every pipeline** of 10a's tool, hidden with the finished
+    package. Each result was saved, and each picture an app would deliver was written
+    to a file and read back as `stego extract` reads it. At each size, a short message
+    (200 bytes; 60 at 640, where 200 don't fit) and one at the limit: 60 cases, 1,618
+    reads.
+  - **What survived:** all 1,402 reads without nearest-neighbour shrinking gave the exact
+    message: as saved, re-saved, shrunk with Lanczos, bicubic, bilinear or box, decoded
+    at a reduced size, forwarded, turned. No read gave a wrong message.
+    Nearest-neighbour shrinking lost 65 of 216: 33 of 60 at the size picked, 32 of 156
+    at larger sizes. It stays a known limit (10a).
+  - **The limit depends on the photo.** Seven messages (six at the limit, one of 200
+    bytes) were refused because the photo needs a stronger change. Cut to the limit the
+    refusal quoted (186 to 387 bytes), all seven were hidden and survived. All were on
+    four photos, at 960 and 1280; at 640 every photo passed at step 16.
+  - **Brightness PSNR:** 40.6-46.2 dB for the short messages, 39.2-42.0 dB at the limit.
+  - **Times:** hiding took 1.3 to 36 s, with three running at once on a computer in use.
+    Alone, the 20 MP photo took 12 to 19 s to hide in, 2 to 7 s to read at full size, and
+    5 to 11 s when there was nothing to find.
+  - **To do: real apps.** `app-test/CHECKLIST.md` lists what to try, with four pictures
+    and a script that reads what comes back. The folder is ignored by git. Its photos
+    were picked for having no people and no GPS location: five of the ten have one, and
+    hiding keeps the camera's details.
+- [x] **Fix: no warning about a photo's location.** Hiding keeps a photo's details, GPS
+  location included, and nothing said so. Now `open_carrier` adds a warning when the
+  EXIF or XMP details hold coordinates (empty or zero ones don't count), which `embed`,
+  `capacity` and the window's hide page show before anything is hidden. The details
+  themselves are kept as before. With `--fit` there is no warning, since the shrunk
+  picture doesn't keep them. Tested in `tests/test_location.py`.
 
 ## Commands
 

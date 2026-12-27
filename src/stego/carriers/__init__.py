@@ -21,12 +21,13 @@ apps shrink large photos, which erases a sturdy message. ``shrunk_from`` then gi
 from __future__ import annotations
 
 import io
+import warnings
 from os import PathLike
 from pathlib import Path
 from typing import Protocol
 
 import numpy as np
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import ExifTags, Image, ImageOps, UnidentifiedImageError
 
 from stego.carriers.jpeg import JpegCarrier
 from stego.carriers.png import PngCarrier
@@ -113,6 +114,12 @@ class Carrier(Protocol):
 
 
 MIN_FIT = 256  # shrinking to less than this many pixels leaves too little room for sturdy mode
+_LATITUDE, _LONGITUDE = 2, 4  # EXIF GPS tags
+_LOCATION_NOTE = (
+    "This image's details include the GPS location where it was taken. The result keeps them, so anyone "
+    "who gets it can see the place. If that matters, remove the location from the image before hiding "
+    "(in Windows: right-click the file, Properties, Details, Remove Properties and Personal Information)."
+)
 _SHRUNK_QUALITY = 95  # well above what sturdy mode needs (``stego.sturdy``)
 # Modes the carriers accept. Others aren't shrunk, so the carrier can say why it refuses them.
 _SHRINKABLE = {"JPEG": {"L", "RGB"}, "PNG": {"L", "LA", "RGB", "RGBA"}}
@@ -148,6 +155,31 @@ def _open(data: bytes, path: str | PathLike) -> Image.Image:
 
 
 def _carrier(data: bytes, image: Image.Image) -> Carrier:
+    carrier = _carrier_for(data, image)
+    if _has_location(image):
+        carrier.warnings.append(_LOCATION_NOTE)
+    return carrier
+
+
+def _has_location(image: Image.Image) -> bool:
+    """Whether the image's metadata (EXIF or XMP) says where it was taken. Cameras without a fix may
+    write empty or zero coordinates, which don't count."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # Pillow warns about damaged metadata
+            gps = image.getexif().get_ifd(ExifTags.IFD.GPSInfo)
+        if any(value > 0 for tag in (_LATITUDE, _LONGITUDE) for value in gps.get(tag, ())):
+            return True
+    except Exception:  # damaged metadata, which Pillow reports in many ways, is no reason to refuse
+        pass
+    for name in ("xmp", "XML:com.adobe.xmp"):
+        xmp = image.info.get(name, b"")
+        if b"GPSLatitude" in (xmp.encode("utf-8", "replace") if isinstance(xmp, str) else xmp):
+            return True
+    return False
+
+
+def _carrier_for(data: bytes, image: Image.Image) -> Carrier:
     if image.format == "PNG":
         return PngCarrier(data, image)
     # MPO is what Pillow calls a JPEG with more images after the main one (MPF), such as the
