@@ -117,16 +117,9 @@ download from *Artifacts* at the bottom (GitHub asks you to sign in, and deletes
 | `...-windows-x64.zip` | Windows 10 and 11 |
 | `...-linux-x64.tar.gz` | Linux on 64-bit Intel or AMD, with glibc 2.39 or newer (such as Ubuntu 24.04) |
 | `...-mac-apple-silicon.tar.gz` | Macs with an M1 chip or newer |
-| `...-mac-intel.tar.gz` | Older, Intel Macs |
 
-To make a release, set `version` in `pyproject.toml`, commit and push it, then push a tag with
-the same number. The programs go in a draft release, which nobody else sees until you publish
-it on the *Releases* page:
-
-```powershell
-git tag v0.1.0
-git push origin v0.1.0
-```
+There is no download for older, Intel Macs: GitHub seldom had a machine free to build it. On
+such a Mac, build the programs as below.
 
 **On a Mac,** the programs aren't signed by a developer known to Apple, so the first start is
 blocked. After trying to open the app once, allow it in System Settings, Privacy & Security,

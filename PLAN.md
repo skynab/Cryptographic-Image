@@ -980,25 +980,30 @@ be redone properly in 10a):
   `capacity` and the window's hide page show before anything is hidden. The details
   themselves are kept as before. With `--fit` there is no warning, since the shrunk
   picture doesn't keep them. Tested in `tests/test_location.py`.
-- [ ] **11. Builds on GitHub, for Windows, Linux and Mac.** `.github/workflows/build.yml` runs
+- [x] **11. Builds on GitHub, for Windows, Linux and Mac.** `.github/workflows/build.yml` runs
   the tests, builds the programs, tries them and keeps them as downloads, for Windows,
-  Linux, and Macs with Apple's or Intel's chips. A tag such as `v0.1.0` also puts them in a draft
-  release.
+  Linux, and Macs with Apple's chips.
   - `packaging/stego.spec` now builds on all three: a file for each program, except the
     window on a Mac, which is an app (`Cryptographic Image.app`).
   - `packaging/try_programs.py` runs the built programs: the command line hides messages in
     a JPEG and a PNG, and one that survives shrinking, which the project's code reads back;
     and the window must open (on a Mac, only that it starts and keeps running is checked).
     `packaging/pack.py` packs them with the license.
-  - **Windows and Linux** pass on GitHub, and their programs are kept.
+  - **All three pass on GitHub,** and their programs are kept.
+  - **Taken out again:** the build for Intel Macs, since GitHub had no machine for it in 3 of 4
+    tries, which failed the whole run; and a draft release made from a version tag, which
+    wasn't needed.
   - **Macs: the window hung before it opened,** in the tests on both kinds. On the Intel
     one it was caught rewrapping notes: text wraps at the page's width, but the page's width
     also followed the wrapped text, so the two could go back and forth for ever. It
     couldn't be made to happen on Windows with the real text, at a Mac's scale or with other
     fonts, only with text made to wrap that way. Now a page's width starts at what the
     window's smallest width leaves room for and only grows, so it has to settle; a test that
-    looped before passes. Still to confirm by a run on GitHub, along with the steps after
-    the tests, which no Mac has reached yet.
+    looped before passes. With that, the Mac with Apple's chip passed every test and
+    step. An Intel Mac hasn't run it since.
+  - **Macs: an error while starting,** found in that run's log: the window can show before it
+    is set up, and then worked out its height too early. It did no harm (the height is worked
+    out again at the end), and now it waits (`App._room`).
 
 ## Commands
 

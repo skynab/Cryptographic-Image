@@ -607,6 +607,22 @@ def test_a_long_report_scrolls_instead_of_growing_past_the_screen(app, root):
         root.withdraw()
 
 
+def test_starting_in_a_window_that_shows_already(root, fast_kdf, monkeypatch):
+    # On Macs the window can be on the screen before it has been set up.
+    errors = []
+    monkeypatch.setattr(root, "report_callback_exception", lambda *error: errors.append(error[1]))
+    try:
+        on_screen(root, 0)
+        app = gui.App(root, params=fast_kdf)
+        settle(root)
+        assert not errors
+        assert app._room() is not None  # it knows how much room there is, once set up
+    finally:
+        root.withdraw()
+        for child in root.winfo_children():
+            child.destroy()
+
+
 def test_the_layout_settles_however_text_wraps(app, root, monkeypatch):
     # Text wraps at the page's width. If the page's width followed the wrapped text back, text that
     # comes out wide on a narrow page and narrow on a wide one would never settle. On GitHub's Macs

@@ -104,6 +104,7 @@ class App:
         # Fitting the window to the pages. Every widget has the window in its bind tags, so these
         # see each widget's events.
         self._pending_fit: str | None = None
+        self._overhead: int | None = None  # measured below; until then, pages fit without a limit
         root.bind("<Configure>", self._layout_changed)
         root.bind("<MouseWheel>", self._wheel)
         root.bind("<Button-4>", self._wheel)  # the wheel, on X11
@@ -156,9 +157,10 @@ class App:
 
     def _room(self) -> int | None:
         """How tall a page can be before the window reaches the bottom of the screen (above the
-        taskbar), from where the window is now; None while it isn't on the screen."""
+        taskbar), from where the window is now; None while it isn't on the screen or is still
+        being set up (on Macs it can show before that is done)."""
         root = self.root
-        if not root.winfo_viewable():
+        if self._overhead is None or not root.winfo_viewable():
             return None
         _, bottom = _work_area(root)
         border = max(0, root.winfo_rootx() - root.winfo_x())  # the window's frame: as at the sides, so below

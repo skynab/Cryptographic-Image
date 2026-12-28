@@ -1,12 +1,10 @@
 # Tests the project and builds the standalone programs (packaging/stego.spec) for Windows, Linux and
-# Mac. Each run's programs are under "Artifacts" on its page in the Actions tab. Pushing a tag such as
-# v0.1.0 also puts them in a draft release, to look over and publish by hand.
+# Mac (Apple silicon). Each run's programs are under "Artifacts" on its page in the Actions tab.
 name: Build
 
 on:
   push:
     branches: [dev, main]
-    tags: ["v*"]
     paths-ignore: ["**.md"]
   pull_request:
   workflow_dispatch: # the "Run workflow" button
@@ -16,7 +14,7 @@ permissions:
 
 concurrency: # a newer push replaces a run still going for the same branch
   group: build-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -29,7 +27,6 @@ jobs:
           # Programs built on Linux need its version of glibc or newer, so not the latest Ubuntu.
           - { system: linux-x64, runner: ubuntu-24.04, display: 'xvfb-run -a -s "-screen 0 1920x1080x24"' }
           - { system: mac-apple-silicon, runner: macos-15 }
-          - { system: mac-intel, runner: macos-15-intel }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     defaults:
@@ -65,30 +62,3 @@ jobs:
           path: packed/*
           archive: false # it is one packed file already
           if-no-files-found: error
-
-  release:
-    name: Draft release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write # to make the release
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      TAG: ${{ github.ref_name }}
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          path: packed
-          merge-multiple: true
-          skip-decompress: true
-      - name: Check the tag against the version the programs were built as
-        run: |
-          ls -l packed
-          test "$(ls packed/cryptographic-image-"${TAG#v}"-* | wc -l)" -eq 4 || {
-            echo "::error::Tag $TAG doesn't match the version in pyproject.toml, or a build is missing."
-            exit 1
-          }
-      - name: Make the draft release
-        run: gh release create "$TAG" packed/* --draft --verify-tag --title "$TAG" --generate-notes
