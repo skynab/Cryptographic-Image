@@ -31,7 +31,7 @@ jobs:
           - { system: mac-apple-silicon, runner: macos-15 }
           - { system: mac-intel, runner: macos-15-intel }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -50,7 +50,10 @@ jobs:
       - name: Install the project
         run: python -m pip install -e ".[dev,build]"
       - name: Test
-        run: ${{ matrix.display }} python -m pytest -q --durations=10
+        # A test still going after 3 minutes hangs (the slowest takes seconds): stop, and print where.
+        run: >-
+          ${{ matrix.display }} python -m pytest -v --durations=10
+          -o faulthandler_timeout=180 -o faulthandler_exit_on_timeout=true
       - name: Build the programs
         run: pyinstaller --noconfirm packaging/stego.spec
       - name: Try the built programs

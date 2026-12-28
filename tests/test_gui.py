@@ -581,7 +581,8 @@ def test_a_long_report_scrolls_instead_of_growing_past_the_screen(app, root):
     try:
         on_screen(root, max(work_top, work_bottom - 800))
         assert not page.scrolls
-        page.set_status("A long report. " * 60, success=True)
+        # Long enough to push the top field out of view with any system's fonts (Linux's are smaller).
+        page.set_status("A long report. " * 120, success=True)
         settle(root)
         assert root.winfo_rooty() + root.winfo_height() <= work_bottom  # it stopped at the bottom
         assert page.scrolls and in_view(page, page.status_bar)  # and scrolled to the report
