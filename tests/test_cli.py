@@ -416,6 +416,8 @@ def test_check_texts():
 
     assert notes.untouched_text(detect.CALIBRATION) == "-4% to +4%"
     assert notes.untouched_text(detect.SAMPLE_PAIRS) == "up to +10%"
+    small = detect.Finding(detect.CALIBRATION, -0.068, scale=3.75)
+    assert notes.finding_details(small) == "-6.8%; untouched photos this small -15% to +15%. Normal."
     assert notes.untouched_text(detect.CHI_SQUARE_COEFFICIENTS) == "up to 0.01"
     assert notes.score_text(detect.SAMPLE_PAIRS, 0.0149) == "+1.5%"
     assert notes.score_text(detect.CHI_SQUARE_PIXELS, 0.991) == "0.99"

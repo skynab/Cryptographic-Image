@@ -980,6 +980,22 @@ be redone properly in 10a):
   `capacity` and the window's hide page show before anything is hidden. The details
   themselves are kept as before. With `--fit` there is no warning, since the shrunk
   picture doesn't keep them. Tested in `tests/test_location.py`.
+- [x] **Fix: calibration on small pictures.** It flagged a 383 x 480 painting with nothing
+  hidden: its range of ±4 points came from photos of 1.4 MP and more, and with fewer
+  blocks to count the score strays further.
+  - **Measured** on 957 untouched small copies and crops of the ten photos (320 to 1600
+    pixels, qualities 75, 85 and 93): 99% scored within about 7.5 divided by the square root
+    of the number of 8x8 blocks, at every size (6.4 to 8.2).
+  - **So the range is that,** rounded up to a whole point, and never less than ±4: ±15 points
+    at 384 x 480, ±11 at 640 x 480, ±5 at 1600 x 1200. "Strong" starts at twice the range, as
+    before. Below 2,500 blocks (about 400 x 400 pixels; it was 1,000) the test can't judge.
+  - **Checked on** 2,000 other JPEGs, not used to choose the rule. Of the judged ones below
+    6,500 blocks (about 640 x 640 pixels), 5% are flagged now and 40% were before. Among larger
+    ones the share stays higher (10% to 35%): many are edited, or made by a computer.
+  - **What it costs:** in 384 x 480 crops, changing 10% of the values is mostly missed now, 20%
+    is flagged in 44 of 50 and 30% in all; at 800 x 800, 10% is flagged in 36 of 50. This tool
+    at its limit was flagged in 3 of 197 crops, about as often as the untouched ones
+    (3 of 200).
 - [x] **11. Builds on GitHub, for Windows, Linux and Mac.** `.github/workflows/build.yml` runs
   the tests, builds the programs, tries them and keeps them as downloads, for Windows,
   Linux, and Macs with Apple's chips.

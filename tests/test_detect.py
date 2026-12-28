@@ -249,6 +249,11 @@ def test_crude_hiding_is_caught(covers, tmp_path):
 
     out = tmp_path / "out.jpg"
     evaluate.jpeg_crude(covers["JPEG"], out, int(0.4 * open_carrier(covers["JPEG"]).usable_count), rng)  # ~20%
+    assert verdicts(out)[CALIBRATION] is Verdict.UNUSUAL  # in a picture this small; strong in a larger one:
+    large = tmp_path / "large.jpg"
+    camera_like(size=(1600, 1200), seed=8).save(large, quality=85)
+    assert verdicts(large)[CALIBRATION] is Verdict.NORMAL
+    evaluate.jpeg_crude(large, out, int(0.4 * open_carrier(large).usable_count), rng)
     assert verdicts(out)[CALIBRATION] is Verdict.STRONG
     evaluate.jsteg(covers["JPEG"], out, 10**9, rng)
     assert verdicts(out)[CHI_JPEG] is Verdict.STRONG
@@ -442,3 +447,40 @@ def test_file_notes_tell_pngs_compressed_as_pillow_does(covers, tmp_path, fast_k
     assert detect.file_notes(open_carrier(tmp_path / "shot.png")) == [
         "Its metadata gives the software that made it as \u201cSnipping Tool\u201d."
     ]
+
+
+# --- Calibration on small pictures ---
+
+
+@pytest.mark.parametrize(
+    "size, reach", [((384, 480), 0.15), ((640, 480), 0.11), ((1600, 1200), 0.05), ((2400, 1800), 0.04)]
+)
+def test_calibrations_range_is_wider_for_small_pictures(tmp_path, size, reach):
+    path = tmp_path / "picture.jpg"
+    Image.new("RGB", size).save(path)
+    scale = CALIBRATION.widened(open_carrier(path))
+    assert CALIBRATION.range(scale) == pytest.approx((-reach, reach))
+    assert CALIBRATION.verdict(reach - 0.001, scale) is Verdict.NORMAL
+    assert CALIBRATION.verdict(-reach - 0.001, scale) is Verdict.UNUSUAL
+    assert CALIBRATION.verdict(2 * reach + 0.001, scale) is Verdict.STRONG
+    assert BAND_JPEG.widened(open_carrier(path)) == 1  # the others don't depend on the size
+
+
+def test_small_untouched_pictures_arent_flagged_by_calibration(tmp_path):
+    # At quality 75, since at 90 these computer-made pictures score up to -6 points even whole.
+    photo = camera_like(size=(1600, 1200), seed=8)
+    old = 0
+    for number in range(8):
+        x, y = 140 * number, 90 * number
+        path = tmp_path / f"{number}.jpg"
+        photo.crop((x, y, x + 384, y + 480)).save(path, quality=75)
+        finding = findings(path)[CALIBRATION]
+        assert finding.verdict is Verdict.NORMAL, finding
+        old += CALIBRATION.verdict(finding.score) is not Verdict.NORMAL
+    assert old  # the range for large photos would have flagged some
+
+
+def test_a_picture_too_small_for_calibration_isnt_judged(tmp_path):
+    camera_like(size=(384, 384), seed=6).save(tmp_path / "small.jpg", quality=90)
+    finding = findings(tmp_path / "small.jpg")[CALIBRATION]
+    assert finding.verdict is Verdict.CANT_JUDGE and finding.reason == detect.SMALL

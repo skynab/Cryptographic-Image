@@ -490,11 +490,19 @@ class Test:
     unit: str = "percent"
     cost: float = 1.0  # about how long it takes, relative to the others (for the progress bar)
     notable: float = 0.02  # a change of the score this large or larger is worth reporting
+    # How many times wider the range is for this image (and how much further off "strong" starts):
+    # more than 1 for small images, if the test is rougher on them.
+    widened: Callable[[object], float] = lambda carrier: 1.0
 
-    def verdict(self, score: float) -> Verdict:
-        if score >= self.strong:
-            return Verdict.STRONG
+    def range(self, scale: float = 1.0) -> tuple[float | None, float]:
+        """The range of scores of untouched photos, ``scale`` times as wide (``widened``)."""
         low, high = self.untouched
+        return None if low is None else scale * low, scale * high
+
+    def verdict(self, score: float, scale: float = 1.0) -> Verdict:
+        if score >= scale * self.strong:
+            return Verdict.STRONG
+        low, high = self.range(scale)
         return Verdict.NORMAL if (low is None or low <= score) and score <= high else Verdict.UNUSUAL
 
 
@@ -503,13 +511,13 @@ class Finding:
     test: Test
     score: float | None  # None if the test can't judge the image
     reason: str | None = None  # why it can't
+    scale: float = 1.0  # how many times wider the test's range is for this image
 
     @property
     def verdict(self) -> Verdict:
-        return Verdict.CANT_JUDGE if self.score is None else self.test.verdict(self.score)
+        return Verdict.CANT_JUDGE if self.score is None else self.test.verdict(self.score, self.scale)
 
 
-_MIN_BLOCKS = 1_000  # likewise, for blocks of a JPEG (about 256 x 256 pixels)
 _RESAVED_DIP = 0.25  # dips this deep or deeper mean a JPEG was re-saved (``recompression_dip``)
 _COMBED_SHARE = 0.02  # this share of gaps or more means the colors were stretched (``histogram_gaps``)
 
@@ -550,9 +558,23 @@ def _combed(carrier) -> str | None:
     return COMBED if histogram_gaps(carrier.rgb()) >= _COMBED_SHARE else None
 
 
+# Calibration compares counts, so the fewer blocks there are, the further it strays with nothing
+# hidden: 99% of untouched small copies and crops of photos scored within this divided by the square
+# root of the number of blocks, whatever their size (PLAN.md, "Calibration on small pictures").
+_CALIBRATION_SPREAD = 7.5
+_CALIBRATION_RANGE = 0.04  # and large photos within this
+_CALIBRATION_MIN_BLOCKS = 2_500  # about 400 x 400 pixels; with fewer the range would pass 15%
+
+
+def _calibration_widened(carrier) -> float:
+    rows, columns = _shifted_blocks(carrier)
+    spread = math.ceil(100 * _CALIBRATION_SPREAD / math.sqrt(max(1, rows * columns))) / 100
+    return max(1.0, spread / _CALIBRATION_RANGE)
+
+
 def _calibration_unsuitable(carrier) -> str | None:
     rows, columns = _shifted_blocks(carrier)
-    if rows * columns < _MIN_BLOCKS:
+    if rows * columns < _CALIBRATION_MIN_BLOCKS:
         return SMALL
     if recompression_dip(carrier) >= _RESAVED_DIP:
         return RESAVED
@@ -580,7 +602,9 @@ CALIBRATION = Test(
     looks_for="stored JPEG values changed by one",
     kind="JPEG",
     measure=calibration,
-    untouched=(-0.04, 0.04),  # measured -3.3 to +3.3, on photos not re-saved at full size
+    # Measured -3.3 to +3.3, on photos not re-saved at full size. Wider for small pictures.
+    untouched=(-_CALIBRATION_RANGE, _CALIBRATION_RANGE),
+    widened=_calibration_widened,
     strong=0.08,  # changing 10% of the values gave +8.2 to +11.7
     strong_means="Looks like many of the stored values were changed.",
     unsuitable=_calibration_unsuitable,
@@ -725,7 +749,7 @@ def check(carrier, progress: Report = nothing) -> list[Finding]:
         if score is None or math.isnan(score):
             findings.append(Finding(test, None, test.no_score))
         else:
-            findings.append(Finding(test, score))
+            findings.append(Finding(test, score, scale=test.widened(carrier)))
     progress(1.0)
     return findings
 

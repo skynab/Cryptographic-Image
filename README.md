@@ -92,6 +92,9 @@ facts about how the file was made, of the kind forensic software reports.
 A normal result doesn't prove that nothing is hidden: most of these tests are built to
 catch cruder hiding than this tool's, and this tool's normal-mode results pass them. Pictures
 that were edited or made by a computer can score outside the range with nothing hidden.
+Small pictures give the calibration test less to count, so its range is wider for them, and
+below about 400 x 400 pixels it doesn't judge: use a photo of 1600 pixels or more for a
+sharper check.
 
 Hiding runs the same tests on the original and on the result before saving it, in memory,
 and says whether any score moved much or any verdict changed. It saves the result either

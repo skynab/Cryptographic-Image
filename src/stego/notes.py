@@ -146,9 +146,10 @@ def _end_text(test: Test, value: float) -> str:
     return f"{value:+g}" if test.unit == "z" else f"{value:g}"
 
 
-def untouched_text(test: Test) -> str:
-    """The range of scores untouched photos had, such as "up to +10%"."""
-    low, high = test.untouched
+def untouched_text(test: Test, scale: float = 1.0) -> str:
+    """The range of scores untouched photos had, such as "up to +10%"; ``scale`` times as wide for
+    some small images (``Finding.scale``)."""
+    low, high = test.range(scale)
     if low is None:
         return f"up to {_end_text(test, high)}"
     return f"{_end_text(test, low)} to {_end_text(test, high)}"
@@ -172,7 +173,8 @@ def finding_details(finding: Finding) -> str:
     if finding.score is None:
         return verdict_text(finding)
     test = finding.test
-    return f"{score_text(test, finding.score)}; untouched photos {untouched_text(test)}. {verdict_text(finding)}"
+    photos = "untouched photos" if finding.scale == 1 else "untouched photos this small"
+    return f"{score_text(test, finding.score)}; {photos} {untouched_text(test, finding.scale)}. {verdict_text(finding)}"
 
 
 def finding_line(finding: Finding) -> str:
