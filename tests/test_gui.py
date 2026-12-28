@@ -607,6 +607,29 @@ def test_a_long_report_scrolls_instead_of_growing_past_the_screen(app, root):
         root.withdraw()
 
 
+def test_the_layout_settles_however_text_wraps(app, root, monkeypatch):
+    # Text wraps at the page's width. If the page's width followed the wrapped text back, text that
+    # comes out wide on a narrow page and narrow on a wide one would never settle. On GitHub's Macs
+    # the window hung in that rewrapping, before it opened.
+    calls = []
+
+    def contrary(page, card, width):
+        calls.append(width)
+        if len(calls) < 300:  # then give up, so that a failure ends
+            for label, _ in page._wrapped.get(str(card), []):
+                label.configure(wraplength=page.px(200 if width > page.px(700) else 900))
+
+    monkeypatch.setattr(gui._Page, "_rewrap", contrary)
+    try:
+        app.notebook.select(app.keys_page.frame)  # it has long notes from the start
+        root.minsize(app.theme.px(641), 1)  # a new width, so every card wraps its text again
+        on_screen(root, 0)
+        settle(root)
+        assert 0 < len(calls) < 300
+    finally:
+        root.withdraw()
+
+
 def test_a_page_grows_only_as_far_as_the_screen_has_room(app, monkeypatch):
     page = app.hide_page
     page.frame.update_idletasks()

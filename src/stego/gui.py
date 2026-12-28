@@ -29,6 +29,7 @@ from stego.crypto import DEFAULT_KDF, KEY_OVERHEAD, OVERHEAD, KdfParams, packed_
 from stego.progress import part
 from stego.errors import StegoError
 
+_WIDTH = 640  # epx, the smallest width of the window
 _WRAP = 380  # epx at which notes and status messages wrap, until they know how much room they have
 _ERROR = "#%06x" % (theme.CRITICAL & 0xFFFFFF)
 _WARNING = "#%06x" % (theme.CAUTION & 0xFFFFFF)
@@ -84,7 +85,7 @@ class App:
         px = self.theme.px
         root.configure(background=self.theme.base)
         top, bottom = _work_area(root)
-        root.minsize(px(640), min(px(600), bottom - top - px(100)))  # leaving room for the title bar
+        root.minsize(px(_WIDTH), min(px(600), bottom - top - px(100)))  # leaving room for the title bar
         self.notebook = ttk.Notebook(root)
         # The pages' scroll bars sit in the window's margin at the right, which keeps its width.
         right = px(theme.EDGE) - px(theme.SCROLL_WIDTH)
@@ -231,7 +232,9 @@ class _Page:
         self.frame.columnconfigure(0, weight=1)
         self.frame.columnconfigure(1, minsize=self.px(theme.SCROLL_WIDTH))
         self.frame.rowconfigure(0, weight=1)
-        self.canvas = tk.Canvas(self.frame, width=1, height=1, background=self.theme.base, borderwidth=0,
+        # As wide as the window's smallest width leaves room for; ``refit`` only makes it wider.
+        width = self.px(_WIDTH) - 2 * self.px(theme.EDGE)
+        self.canvas = tk.Canvas(self.frame, width=width, height=1, background=self.theme.base, borderwidth=0,
                                 highlightthickness=0)
         self.canvas.grid(row=0, column=0, sticky="nsew")
         self.scroll = ttk.Scrollbar(self.frame, orient="vertical", style="Page.Vertical.TScrollbar",
@@ -241,7 +244,7 @@ class _Page:
         self.canvas.configure(yscrollcommand=self.scroll.set)
         self.body = ttk.Frame(self.canvas, padding=(0, self.px(theme.CARD_GAP), 0, 0))
         self.body.columnconfigure(0, weight=1)
-        self._window = self.canvas.create_window(0, 0, window=self.body, anchor="nw")
+        self._window = self.canvas.create_window(0, 0, window=self.body, anchor="nw", width=width)
         self._fitted = (0, 0)  # the content's width and height on the canvas
         self.see_status = False  # True from a new status until the person scrolls, clicks or types
         self.area: ttk.Frame = self.body  # where widgets go: the page itself, or one of its cards
@@ -461,8 +464,13 @@ class _Page:
     def refit(self, room: int | None) -> None:
         """Sizes the page to its content. The page asks for the content's height, so the window
         grows to show it all, but not by itself past ``room`` (where the window would reach the
-        bottom of the screen; None for no limit). What doesn't fit scrolls."""
-        width, wanted = self.body.winfo_reqwidth(), self.body.winfo_reqheight()
+        bottom of the screen; None for no limit). What doesn't fit scrolls.
+
+        The page's width only ever grows. Text wraps at that width, and how it wraps changes the
+        width the content asks for: following that both ways can go back and forth for ever. On
+        GitHub's Macs the window hung in that rewrapping, before it opened."""
+        width = max(int(self.canvas.cget("width")), self.body.winfo_reqwidth())
+        wanted = self.body.winfo_reqheight()
         asked = int(self.canvas.cget("height"))
         if wanted > asked and room is not None:
             wanted_now = max(asked, min(wanted, room))  # never shrunk because of where the window is

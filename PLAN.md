@@ -990,8 +990,15 @@ be redone properly in 10a):
     a JPEG and a PNG, and one that survives shrinking, which the project's code reads back;
     and the window must open (on a Mac, only that it starts and keeps running is checked).
     `packaging/pack.py` packs them with the license.
-  - **Checked so far:** all of these steps on Windows, on this computer. Linux and Mac
-    haven't run yet: they need the first push.
+  - **Windows and Linux** pass on GitHub, and their programs are kept.
+  - **Macs: the window hung before it opened,** in the tests on both kinds. On the Intel
+    one it was caught rewrapping notes: text wraps at the page's width, but the page's width
+    also followed the wrapped text, so the two could go back and forth for ever. It
+    couldn't be made to happen on Windows with the real text, at a Mac's scale or with other
+    fonts, only with text made to wrap that way. Now a page's width starts at what the
+    window's smallest width leaves room for and only grows, so it has to settle; a test that
+    looped before passes. Still to confirm by a run on GitHub, along with the steps after
+    the tests, which no Mac has reached yet.
 
 ## Commands
 
